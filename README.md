@@ -4,13 +4,13 @@
 
 `ghbdtn` становится `привет`, `руддщ` становится `hello`.
 
-Скачать: [последний релиз](https://github.com/DmNep/zyabra/releases/latest) ([Windows](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.14.exe), [Linux x86_64](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.14-linux-x86_64), [macOS Apple Silicon](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.14-macos-aarch64)).
+Скачать: [последний релиз](https://github.com/DmNep/zyabra/releases/latest) ([Windows](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.15.exe), [Linux x86_64](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.15-linux-x86_64), [macOS Apple Silicon](https://github.com/DmNep/zyabra/releases/latest/download/zyabra-0.1.15-macos-aarch64)).
 
 ## Что программа не делает
 
 - Не пишет набранный текст на диск и не ведёт журнал клавиш.
 - Не использует буфер обмена.
-- Не открывает сеть и не скачивает словарь. Сокеты в Linux-версии только местные: сервер X, Sway или Hyprland.
+- Не открывает сеть и не скачивает словарь. Сокеты в Linux-версии только местные: сервер X, Plasma, Sway или Hyprland.
 - Не добавляет себя в автозагрузку.
 - Не читает обычные поля пароля Windows (флаг `ES_PASSWORD`). На Linux такого признака у клавиш нет, поэтому пароль читается так же, как обычный текст, и тоже остаётся только в памяти.
 
@@ -56,7 +56,7 @@
 
 Один файл `x86_64-unknown-linux-gnu` подходит обычным дистрибутивам с glibc. Отдельные сборки нужны только для другого процессора или для musl, не для каждого дистрибутива.
 
-Зябра забирает клавиатуру через evdev и отдаёт нажатия обратно виртуальным устройством. Так работает и X11, и Wayland. Раскладку она читает у XKB (переменная `DISPLAY`: X11, GNOME, KDE), у сокета Sway или у сокета Hyprland.
+Зябра забирает клавиатуру через evdev и отдаёт нажатия обратно виртуальным устройством. Так работает и X11, и Wayland. Раскладку она читает и переключает у KDE Plasma напрямую через D-Bus (org.kde.keyboard), у XKB (переменная `DISPLAY`: X11, GNOME), у сокета Sway или у сокета Hyprland. На Plasma с Wayland это важно: XWayland видит только первую раскладку, поэтому Plasma спрашивают напрямую.
 
 Нужна группа `input` и доступ к `/dev/uinput`. После добавления в группу нужен новый вход в сессию. Если `/dev/uinput` доступен только root, хватает правила udev:
 
@@ -81,7 +81,7 @@ cargo build --release --target x86_64-unknown-linux-gnu
 
 Клавиши Pause на Маке нет. Слово исправляет кнопка "Исправить", второй Shift (`zyabra --key 2sh`) или своя клавиша (`zyabra --key 0x71` — F15). Поля пароля система закрывает, эти нажатия Зябра не видит. Крестик завершает программу и снимает фильтр.
 
-Сборка на самом Маке: `cargo build --release`. Файл будет `target/release/zyabra`. В релизе он называется `zyabra-0.1.14-macos-aarch64`: это Apple Silicon. Подписи нет: при первом открытии система может отказаться запускать файл, пока его не подтвердят в настройках безопасности.
+Сборка на самом Маке: `cargo build --release`. Файл будет `target/release/zyabra`. В релизе он называется `zyabra-0.1.15-macos-aarch64`: это Apple Silicon. Подписи нет: при первом открытии система может отказаться запускать файл, пока его не подтвердят в настройках безопасности.
 
 ## Сборка
 
@@ -92,7 +92,7 @@ cargo test
 cargo build --release
 ```
 
-Готовый файл Windows: `target/release/zyabra.exe`. В релизе он называется `zyabra-0.1.14.exe`: версия стоит после названия. Linux-файл в том же релизе называется `zyabra-0.1.14-linux-x86_64`, файл macOS — `zyabra-0.1.14-macos-aarch64`. Подпись кода нет, SmartScreen может спросить подтверждение при первом запуске Windows-файла.
+Готовый файл Windows: `target/release/zyabra.exe`. В релизе он называется `zyabra-0.1.15.exe`: версия стоит после названия. Linux-файл в том же релизе называется `zyabra-0.1.15-linux-x86_64`, файл macOS — `zyabra-0.1.15-macos-aarch64`. Подпись кода нет, SmartScreen может спросить подтверждение при первом запуске Windows-файла.
 
 ## Словари
 
@@ -107,7 +107,7 @@ cargo build --release
 ## Ограничения
 
 - Только US QWERTY и стандартный ЙЦУКЕН. Фонетическая раскладка не поддерживается.
-- Linux не видит, что фокус в поле пароля. На Wayland без XWayland, Sway или Hyprland раскладку спросить не у кого.
+- Linux не видит, что фокус в поле пароля. На Wayland без Plasma, XWayland, Sway или Hyprland раскладку спросить не у кого.
 - Окна, запущенные от администратора, не видны: Зябра сама не просит права администратора.
 - Поле пароля в браузере часто не помечено как пароль. Тогда текущее слово может оказаться в памяти, но на диск оно не пишется и в сеть не уходит.
 - Слово, которого нет в словаре, программа сама не угадает. `Pause` перекладывает его по клавишам, и каждое следующее нажатие делает это снова.

@@ -1,9 +1,9 @@
 //! Linux shell around the shared engine.
 //!
 //! Keys are taken from evdev and put back with a virtual keyboard, so the same
-//! binary serves X11 and Wayland. The layout itself comes from XKB, Sway, or
-//! Hyprland. Password fields are not marked on the evdev stream, so those
-//! keystrokes are read like any others and still stay in memory only.
+//! binary serves X11 and Wayland. The layout comes from XKB, Sway, Hyprland, or
+//! KDE through D-Bus. Password fields are not marked on the evdev stream, so
+//! those keystrokes are read like any others and still stay in memory only.
 
 mod input;
 mod layout;
