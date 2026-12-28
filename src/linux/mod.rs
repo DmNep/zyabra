@@ -120,7 +120,7 @@ struct App {
 fn on_input(app: &mut App, incoming: Incoming) -> Result<(), String> {
     match incoming {
         Incoming::Click => {
-            app.engine.cancel();
+            app.engine.caret_moved();
             app.shift_pair.clear();
             Ok(())
         }
@@ -167,7 +167,7 @@ fn on_key(app: &mut App, code: u16, value: i32) -> Result<(), String> {
     }
     if is_modifier(code) {
         if value == 1 && is_chord_key(code) && app.enabled {
-            app.engine.cancel();
+            app.engine.caret_moved();
         }
         return app.keys.forward(code, value);
     }
@@ -178,7 +178,7 @@ fn on_key(app: &mut App, code: u16, value: i32) -> Result<(), String> {
         return app.keys.forward(code, value);
     }
     if app.keys.chord_down() {
-        app.engine.cancel();
+        app.engine.caret_moved();
         return app.keys.forward(code, value);
     }
     if code == KeyCode::KEY_BACKSPACE.0 {
@@ -186,7 +186,7 @@ fn on_key(app: &mut App, code: u16, value: i32) -> Result<(), String> {
         return app.keys.forward(code, value);
     }
     if input::is_nav(code) {
-        app.engine.cancel();
+        app.engine.caret_moved();
         return app.keys.forward(code, value);
     }
 

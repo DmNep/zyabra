@@ -48,6 +48,9 @@ pub struct Engine {
     /// Cleared on pause, navigation, password fields, and the next word.
     /// A space after `.` or `,` stays attached, so Pause can still reach it.
     last: Option<Saved>,
+    /// After the caret moved through a word that was already being typed,
+    /// the next fragment is left as typed. Pause can still convert it.
+    skip_auto: bool,
 }
 
 impl Engine {
@@ -56,6 +59,7 @@ impl Engine {
             buf: Vec::new(),
             overflow: false,
             last: None,
+            skip_auto: false,
         }
     }
 
@@ -63,6 +67,7 @@ impl Engine {
         self.buf.clear();
         self.overflow = false;
         self.last = None;
+        self.skip_auto = false;
     }
 
     pub fn push_glyph(&mut self, ch: char) {
@@ -83,12 +88,27 @@ impl Engine {
         }
         if self.buf.pop().is_none() {
             // The user is deleting already committed text. Undo would target
-            // the wrong place, so drop the saved replacement.
+            // the wrong place, so drop the saved replacement. The next
+            // fragment is an edit, not a fresh word.
             self.last = None;
+            self.skip_auto = true;
         }
     }
 
     pub fn cancel(&mut self) {
+        self.buf.clear();
+        self.overflow = false;
+        self.last = None;
+        self.skip_auto = false;
+    }
+
+    /// Caret moved: arrows, click, Home, End, Delete. The unfinished word is
+    /// dropped. If a word or a buffer was already there, the next fragment is
+    /// treated as an edit and is not switched automatically.
+    pub fn caret_moved(&mut self) {
+        if !self.buf.is_empty() || self.last.is_some() || self.overflow {
+            self.skip_auto = true;
+        }
         self.buf.clear();
         self.overflow = false;
         self.last = None;
@@ -101,6 +121,7 @@ impl Engine {
         self.overflow = false;
         if overflow {
             self.last = None;
+            self.skip_auto = false;
             return None;
         }
         if original.is_empty() {
@@ -114,10 +135,16 @@ impl Engine {
             return None;
         }
         self.last = None;
+        let skip_auto = self.skip_auto;
+        self.skip_auto = false;
         let Some(change) = autocorrect(&original, dict) else {
             self.remember_literal(&original, term);
             return None;
         };
+        if skip_auto && change.switch_to != change.typed_in {
+            self.remember_literal(&original, term);
+            return None;
+        }
         let caps = change.release_caps.then_some(false);
         let rewrite = Rewrite {
             delete: original.chars().count(),
@@ -170,8 +197,10 @@ impl Engine {
         if self.buf.is_empty() || self.overflow {
             self.overflow = false;
             self.buf.clear();
+            self.skip_auto = false;
             return self.undo();
         }
+        self.skip_auto = false;
         let original: String = self.buf.iter().collect();
         self.buf.clear();
         let change = force_convert(&original)?;
@@ -388,6 +417,79 @@ mod tests {
         engine.end_word(Term::Space, &dict).unwrap();
         engine.cancel();
         assert!(engine.force().is_none());
+    }
+
+    #[test]
+    fn caret_move_leaves_the_rewritten_tail() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        type_word(&mut engine, "привет");
+        engine.caret_moved();
+        type_word(&mut engine, "руддщ");
+        assert!(engine.end_word(Term::Space, &dict).is_none());
+
+        let flip = engine.force().unwrap();
+        assert_eq!(flip.insert, "hello");
+        assert_eq!(flip.switch_to, Script::En);
+    }
+
+    #[test]
+    fn caret_move_on_an_unfinished_word_leaves_the_tail() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        type_word(&mut engine, "прив");
+        engine.caret_moved();
+        type_word(&mut engine, "руддщ");
+        assert!(engine.end_word(Term::Space, &dict).is_none());
+    }
+
+    #[test]
+    fn first_word_after_an_empty_caret_move_still_switches() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        engine.caret_moved();
+        type_word(&mut engine, "ghbdtn");
+        let rewrite = engine.end_word(Term::Space, &dict).unwrap();
+        assert_eq!(rewrite.insert, "привет");
+        assert_eq!(rewrite.switch_to, Script::Ru);
+    }
+
+    #[test]
+    fn word_after_the_skipped_tail_switches_again() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        type_word(&mut engine, "привет");
+        engine.caret_moved();
+        type_word(&mut engine, "руддщ");
+        assert!(engine.end_word(Term::Space, &dict).is_none());
+        type_word(&mut engine, "ghbdtn");
+        let rewrite = engine.end_word(Term::Space, &dict).unwrap();
+        assert_eq!(rewrite.insert, "привет");
+    }
+
+    #[test]
+    fn backspace_into_committed_text_leaves_the_tail() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        type_word(&mut engine, "привет");
+        assert!(engine.end_word(Term::Space, &dict).is_none());
+        engine.backspace();
+        engine.backspace();
+        type_word(&mut engine, "руддщ");
+        assert!(engine.end_word(Term::Space, &dict).is_none());
+    }
+
+    #[test]
+    fn caps_lock_still_fixes_after_a_caret_move() {
+        let dict = dict();
+        let mut engine = Engine::new();
+        type_word(&mut engine, "привет");
+        engine.caret_moved();
+        type_word(&mut engine, "пРИВЕТ");
+        let rewrite = engine.end_word(Term::Space, &dict).unwrap();
+        assert_eq!(rewrite.insert, "Привет");
+        assert_eq!(rewrite.switch_to, Script::Ru);
+        assert_eq!(rewrite.caps, Some(false));
     }
 
     #[test]

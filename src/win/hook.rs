@@ -111,7 +111,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             || msg == WM_XBUTTONDOWN
         {
             if let Ok(mut rt) = super::RUNTIME.try_lock() {
-                rt.engine.cancel();
+                rt.engine.caret_moved();
                 rt.shift_pair.clear();
             }
         }
@@ -175,12 +175,12 @@ fn handle_key(vk: u32, scan: u16, is_up: bool) -> bool {
     }
 
     if is_chord(vk) {
-        rt.engine.cancel();
+        rt.engine.caret_moved();
         return false;
     }
 
     if is_navigation(vk) {
-        rt.engine.cancel();
+        rt.engine.caret_moved();
         return false;
     }
 

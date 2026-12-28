@@ -500,7 +500,7 @@ fn from_us(event: *mut c_void) -> bool {
 
 fn on_click() {
     let mut rt = runtime();
-    rt.engine.cancel();
+    rt.engine.caret_moved();
     rt.shift_pair.clear();
 }
 
@@ -518,7 +518,7 @@ fn on_flags(event: *mut c_void) {
     if code == KEY_CAPS {
         return;
     }
-    runtime().engine.cancel();
+    runtime().engine.caret_moved();
 }
 
 fn on_shift(code: u16, flags: u64) {
@@ -598,7 +598,7 @@ fn on_key(event: *mut c_void, is_up: bool) -> bool {
     }
     let flags = flags_of(event);
     if (flags & (FLAG_CONTROL | FLAG_OPTION | FLAG_COMMAND)) != 0 {
-        rt.engine.cancel();
+        rt.engine.caret_moved();
         return false;
     }
     if let Some(term) = fixed_term(code) {
