@@ -2,3 +2,7 @@
 /third_party
 *.exe
 .DS_Store
+__pycache__/
+*.pyc
+/tools/docker/out/
+

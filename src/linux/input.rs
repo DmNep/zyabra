@@ -29,10 +29,9 @@ impl Keys {
         let mut virt = VirtualDevice::builder()
             .and_then(|builder| builder.name("Zyabra").with_keys(&all_keys())?.build())
             .map_err(uinput_error)?;
-        // udev needs a moment to publish the new event node. Grabbing it would
-        // swallow the keys we ourselves emit.
-        thread::sleep(Duration::from_millis(150));
-        let own = own_nodes(&mut virt);
+        // Wait until udev publishes the virtual node. Grabbing it would swallow
+        // the keys we ourselves emit.
+        let own = wait_own_nodes(&mut virt)?;
 
         let mut boards = Vec::new();
         let mut mice = Vec::new();
@@ -47,9 +46,10 @@ impl Keys {
                 if let Err(err) = device.set_nonblocking(true) {
                     return Err(format!("{}: {err}", path.display()));
                 }
-                if device.grab().is_ok() {
-                    boards.push(device);
-                }
+                device.grab().map_err(|err| {
+                    format!("не удалось захватить клавиатуру {}: {err}", path.display())
+                })?;
+                boards.push(device);
             } else if keys.contains(KeyCode::BTN_LEFT) && device.set_nonblocking(true).is_ok() {
                 mice.push(device);
             }
@@ -59,6 +59,9 @@ impl Keys {
                 "не вижу клавиатуру в /dev/input. Нужна группа input, затем новый вход в сессию."
                     .into(),
             );
+        }
+        if boards.iter().any(is_ours) {
+            return Err("виртуальная клавиатура Зябры попала в захват".into());
         }
         Ok(Self {
             boards,
@@ -87,11 +90,11 @@ impl Keys {
                 Err(_) => dead_boards.push(index),
             }
         }
-        for index in dead_boards.into_iter().rev() {
-            let mut device = self.boards.remove(index);
-            let _ = device.ungrab();
-        }
-        if self.boards.is_empty() {
+        if !dead_boards.is_empty() {
+            for device in &mut self.boards {
+                let _ = device.ungrab();
+            }
+            self.boards.clear();
             return Err("клавиатура отключилась, хват снят".into());
         }
 
@@ -208,6 +211,22 @@ fn all_keys() -> AttributeSet<KeyCode> {
         keys.insert(KeyCode::new(code));
     }
     keys
+}
+
+fn wait_own_nodes(virt: &mut VirtualDevice) -> Result<Vec<PathBuf>, String> {
+    for _ in 0..40 {
+        let nodes = own_nodes(virt);
+        if !nodes.is_empty() {
+            return Ok(nodes);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let nodes = own_nodes(virt);
+    if nodes.is_empty() {
+        Err("udev не опубликовал виртуальную клавиатуру".into())
+    } else {
+        Ok(nodes)
+    }
 }
 
 fn own_nodes(virt: &mut VirtualDevice) -> Vec<PathBuf> {

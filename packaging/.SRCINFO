@@ -1,0 +1,21 @@
+pkgbase = zyabra
+	pkgdesc = Local RU/EN keyboard layout switcher that stores nothing and never uses the network
+	pkgver = 0.1.15
+	pkgrel = 1
+	url = https://github.com/DmNep/zyabra
+	arch = x86_64
+	license = MIT
+	depends = glibc
+	options = !strip
+	source = zyabra-0.1.15-linux-x86_64::https://github.com/DmNep/zyabra/releases/download/v0.1.15/zyabra-0.1.15-linux-x86_64
+	source = LICENSE-0.1.15::https://raw.githubusercontent.com/DmNep/zyabra/v0.1.15/LICENSE
+	source = zyabra.1
+	source = _zyabra
+	source = zyabra.bash
+	sha256sums = 6980735ef474e10a74e9bfc70554744f40db14e3b528d2fa33c93b61eba03895
+	sha256sums = d6f8fd947a5881194683d3a5172c428d7dd5c24ace477dbc78118354468cb43e
+	sha256sums = a91c26c9ade73eba8976a828b4626bd91ce98e0bd83d234bf69c55d5814ad98b
+	sha256sums = db4c5a77fdb0fb99224e54e6db04d1e3fabee0fd9a1098ad880642970de78588
+	sha256sums = 02950fbf8d6ab84ac13df2974674af8c763d42d2108e91ac1004afc3194a0885
+
+pkgname = zyabra

@@ -1,0 +1,32 @@
+﻿# Maintainer: Dm <https://github.com/DmNep>
+pkgname=zyabra
+pkgver=0.1.15
+pkgrel=1
+pkgdesc="Local RU/EN keyboard layout switcher that stores nothing and never uses the network"
+arch=('x86_64')
+url="https://github.com/DmNep/zyabra"
+license=('MIT')
+depends=('glibc')
+options=('!strip')
+source=(
+  "$pkgname-$pkgver-linux-x86_64::https://github.com/DmNep/zyabra/releases/download/v$pkgver/$pkgname-$pkgver-linux-x86_64"
+  "LICENSE-$pkgver::https://raw.githubusercontent.com/DmNep/zyabra/v$pkgver/LICENSE"
+  zyabra.1
+  _zyabra
+  zyabra.bash
+)
+sha256sums=(
+  '6980735ef474e10a74e9bfc70554744f40db14e3b528d2fa33c93b61eba03895'
+  'd6f8fd947a5881194683d3a5172c428d7dd5c24ace477dbc78118354468cb43e'
+  'a91c26c9ade73eba8976a828b4626bd91ce98e0bd83d234bf69c55d5814ad98b'
+  'db4c5a77fdb0fb99224e54e6db04d1e3fabee0fd9a1098ad880642970de78588'
+  '02950fbf8d6ab84ac13df2974674af8c763d42d2108e91ac1004afc3194a0885'
+)
+
+package() {
+  install -Dm755 "$srcdir/$pkgname-$pkgver-linux-x86_64" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/zyabra.1" "$pkgdir/usr/share/man/man1/$pkgname.1"
+  install -Dm644 "$srcdir/_zyabra" "$pkgdir/usr/share/zsh/site-functions/_zyabra"
+  install -Dm644 "$srcdir/zyabra.bash" "$pkgdir/usr/share/bash-completion/completions/$pkgname"
+}

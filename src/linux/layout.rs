@@ -4,10 +4,13 @@
 //! service org.kde.keyboard. Everyone else goes through the XKB state of the X
 //! server, which GNOME and X11 sessions keep updated.
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use dbus::blocking::Connection as KdeBus;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
@@ -20,7 +23,7 @@ pub enum Layout {
     Xkb { groups: Vec<Option<Script>> },
     Sway { path: PathBuf },
     Hypr { path: PathBuf },
-    Kde,
+    Kde { bus: RefCell<Option<KdeBus>> },
 }
 
 struct Groups {
@@ -42,14 +45,15 @@ pub fn detect(x11: Option<(&RustConnection, u32)>) -> Result<Layout, String> {
     // KDE on Wayland runs its own keyboard stack, and XWayland only mirrors the
     // first layout. Plasma is asked directly, before falling back to XKB.
     if kde_available() {
-        let layout = Layout::Kde;
+        let layout = Layout::Kde {
+            bus: RefCell::new(None),
+        };
         layout.require_both(None)?;
         return Ok(layout);
     }
     let Some((conn, root)) = x11 else {
         return Err(
-            "нет источника раскладки. Нужен DISPLAY с XKB, Plasma, Sway или Hyprland."
-                .into(),
+            "нет источника раскладки. Нужен DISPLAY с XKB, Plasma, Sway или Hyprland.".into(),
         );
     };
     let layout = Layout::Xkb {
@@ -106,7 +110,7 @@ impl Layout {
             }
             Self::Sway { path } => sway_groups(path),
             Self::Hypr { path } => hypr_groups(path),
-            Self::Kde => kde_groups(),
+            Self::Kde { bus } => kde_groups(bus),
         }
     }
 
@@ -139,8 +143,8 @@ impl Layout {
                 let _ = hypr_call(path, &format!("switchxkblayout all {index}"))?;
                 Ok(())
             }
-            Self::Kde => {
-                let _ = kde_set_layout(index)?;
+            Self::Kde { bus } => {
+                let _ = kde_set_layout(bus, index)?;
                 Ok(())
             }
         }
@@ -148,63 +152,91 @@ impl Layout {
 }
 
 fn kde_available() -> bool {
-    use dbus::blocking::Connection;
     use std::time::Duration;
-    let Ok(conn) = Connection::new_session() else {
+    let Ok(conn) = KdeBus::new_session() else {
         return false;
     };
     let (owner,): (bool,) = conn
-        .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_millis(1500))
-        .method_call("org.freedesktop.DBus", "NameHasOwner", ("org.kde.keyboard",))
+        .with_proxy(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            Duration::from_millis(1500),
+        )
+        .method_call(
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            ("org.kde.keyboard",),
+        )
         .unwrap_or((false,));
     owner
 }
 
-fn kde_groups() -> Result<Groups, String> {
-    use dbus::arg::ReadAll;
-    use dbus::blocking::{BlockingSender, Connection};
-    use dbus::Message;
-    use std::time::Duration;
-    let conn = Connection::new_session().map_err(|err| format!("Plasma: нет session bus: {err}"))?;
-    let dest = "org.kde.keyboard";
-    let path = "/Layouts";
-    let iface = "org.kde.KeyboardLayouts";
-    let timeout = Duration::from_millis(1500);
-    let (layouts,): (Vec<(String, String, String)>,) = conn
-        .with_proxy(dest, path, timeout)
-        .method_call(iface, "getLayoutsList", ())
-        .map_err(|err| format!("Plasma: getLayoutsList: {err}"))?;
-    let groups: Vec<Option<Script>> = layouts
-        .iter()
-        .map(|(code, _, _)| script_of_token(code))
-        .collect();
-    if groups.is_empty() {
-        return Err("Plasma: список раскладок пуст".into());
+fn with_kde_bus<T>(
+    bus: &RefCell<Option<KdeBus>>,
+    call: impl FnOnce(&KdeBus) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut slot = bus.borrow_mut();
+    if slot.is_none() {
+        *slot =
+            Some(KdeBus::new_session().map_err(|err| format!("Plasma: нет session bus: {err}"))?);
     }
-    let message = Message::new_method_call(dest, path, iface, "getLayout")
-        .map_err(|err| format!("Plasma: {err}"))?;
-    let reply = conn
-        .send_with_reply_and_block(message, timeout)
-        .map_err(|err| format!("Plasma: getLayout: {err}"))?;
-    let (layout,): (u32,) = ReadAll::read(&mut reply.iter_init())
-        .map_err(|err| format!("Plasma: getLayout: {err}"))?;
-    let active = usize::try_from(layout).unwrap_or(0);
-    Ok(Groups { groups, active })
+    let result = call(slot.as_ref().expect("Plasma: session bus"));
+    if result.is_err() {
+        *slot = None;
+    }
+    result
 }
 
-fn kde_set_layout(index: usize) -> Result<bool, String> {
-    use dbus::blocking::Connection;
+fn kde_groups(bus: &RefCell<Option<KdeBus>>) -> Result<Groups, String> {
+    use dbus::arg::ReadAll;
+    use dbus::blocking::BlockingSender;
+    use dbus::Message;
     use std::time::Duration;
-    let conn = Connection::new_session().map_err(|err| format!("Plasma: нет session bus: {err}"))?;
-    let success: (bool,) = conn
-        .with_proxy("org.kde.keyboard", "/Layouts", Duration::from_millis(1500))
-        .method_call(
-            "org.kde.KeyboardLayouts",
-            "setLayout",
-            (u32::try_from(index).unwrap_or(0),),
-        )
-        .map_err(|err| format!("Plasma: setLayout: {err}"))?;
-    Ok(success.0)
+    with_kde_bus(bus, |conn| {
+        let dest = "org.kde.keyboard";
+        let path = "/Layouts";
+        let iface = "org.kde.KeyboardLayouts";
+        let timeout = Duration::from_millis(1500);
+        let (layouts,): (Vec<(String, String, String)>,) = conn
+            .with_proxy(dest, path, timeout)
+            .method_call(iface, "getLayoutsList", ())
+            .map_err(|err| format!("Plasma: getLayoutsList: {err}"))?;
+        let groups: Vec<Option<Script>> = layouts
+            .iter()
+            .map(|(code, _, _)| script_of_token(code))
+            .collect();
+        if groups.is_empty() {
+            return Err("Plasma: список раскладок пуст".into());
+        }
+        let message = Message::new_method_call(dest, path, iface, "getLayout")
+            .map_err(|err| format!("Plasma: {err}"))?;
+        let reply = conn
+            .send_with_reply_and_block(message, timeout)
+            .map_err(|err| format!("Plasma: getLayout: {err}"))?;
+        let (layout,): (u32,) = ReadAll::read(&mut reply.iter_init())
+            .map_err(|err| format!("Plasma: getLayout: {err}"))?;
+        let active =
+            usize::try_from(layout).map_err(|_| "Plasma: номер раскладки вне диапазона")?;
+        if active >= groups.len() {
+            return Err("Plasma: активной раскладки нет в списке".into());
+        }
+        Ok(Groups { groups, active })
+    })
+}
+
+fn kde_set_layout(bus: &RefCell<Option<KdeBus>>, index: usize) -> Result<bool, String> {
+    use std::time::Duration;
+    with_kde_bus(bus, |conn| {
+        let success: (bool,) = conn
+            .with_proxy("org.kde.keyboard", "/Layouts", Duration::from_millis(1500))
+            .method_call(
+                "org.kde.KeyboardLayouts",
+                "setLayout",
+                (u32::try_from(index).map_err(|_| "Plasma: номер раскладки вне диапазона")?,),
+            )
+            .map_err(|err| format!("Plasma: setLayout: {err}"))?;
+        Ok(success.0)
+    })
 }
 
 fn xkb_groups(conn: &RustConnection, root: u32) -> Result<Vec<Option<Script>>, String> {
@@ -245,9 +277,13 @@ fn xkb_groups(conn: &RustConnection, root: u32) -> Result<Vec<Option<Script>>, S
 fn sway_groups(path: &Path) -> Result<Groups, String> {
     let body = sway_call(path, 100, b"")?;
     let text = String::from_utf8_lossy(&body);
-    let names = json_array_strings(&text, "xkb_layout_names")
-        .ok_or("Sway не сообщил xkb_layout_names")?;
-    let active = json_u32_after(&text, "xkb_active_layout_index").unwrap_or(0) as usize;
+    let names =
+        json_array_strings(&text, "xkb_layout_names").ok_or("Sway не сообщил xkb_layout_names")?;
+    let active = json_u32_after(&text, "xkb_active_layout_index")
+        .ok_or("Sway не сообщил xkb_active_layout_index")? as usize;
+    if active >= names.len() {
+        return Err("Sway: активной раскладки нет в списке".into());
+    }
     Ok(Groups {
         groups: names.iter().map(|name| script_of_token(name)).collect(),
         active,
@@ -257,16 +293,18 @@ fn sway_groups(path: &Path) -> Result<Groups, String> {
 fn hypr_groups(path: &Path) -> Result<Groups, String> {
     let text = hypr_call(path, "j/devices")?;
     let layout = json_string(&text, "layout").ok_or("Hyprland не сообщил layout")?;
-    let active_name = json_string(&text, "active_keymap").unwrap_or_default();
+    let active_name =
+        json_string(&text, "active_keymap").ok_or("Hyprland не сообщил active_keymap")?;
     let groups: Vec<Option<Script>> = layout_codes(&layout)
         .into_iter()
         .map(script_of_token)
         .collect();
-    let active_script = script_of_token(&active_name);
+    let active_script = script_of_token(&active_name)
+        .ok_or_else(|| format!("Hyprland: неизвестная раскладка {active_name}"))?;
     let active = groups
         .iter()
-        .position(|script| *script == active_script && active_script.is_some())
-        .unwrap_or(0);
+        .position(|script| *script == Some(active_script))
+        .ok_or("Hyprland: активной раскладки нет в списке")?;
     Ok(Groups { groups, active })
 }
 
@@ -477,6 +515,9 @@ mod tests {
     fn hypr_devices_json() {
         let body = r#"{"keyboards":[{"layout":"us,ru","active_keymap":"Russian"}]}"#;
         assert_eq!(json_string(body, "layout").as_deref(), Some("us,ru"));
-        assert_eq!(json_string(body, "active_keymap").as_deref(), Some("Russian"));
+        assert_eq!(
+            json_string(body, "active_keymap").as_deref(),
+            Some("Russian")
+        );
     }
 }

@@ -7,43 +7,45 @@ use zyabra::Term;
 
 use super::EXTRA;
 
-pub(super) fn apply(rewrite: zyabra::Rewrite) {
-    send_backspaces(rewrite.delete);
-    send_unicode(&rewrite.insert);
+pub(super) fn apply(rewrite: zyabra::Rewrite) -> Result<(), String> {
+    send_backspaces(rewrite.delete)?;
+    send_unicode(&rewrite.insert)?;
     if let Some(term) = rewrite.term {
-        send_term(term);
+        send_term(term)?;
     }
     for _ in 0..rewrite.spaces {
-        send_unicode(" ");
+        send_unicode(" ")?;
     }
     super::switch_layout(rewrite.switch_to);
     if let Some(on) = rewrite.caps {
-        set_caps(on);
+        set_caps(on)?;
     }
+    Ok(())
 }
 
-fn set_caps(on: bool) {
+fn set_caps(on: bool) -> Result<(), String> {
     let lit = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
     if lit != on {
-        send_vk(VK_CAPITAL);
+        send_vk(VK_CAPITAL)?;
     }
+    Ok(())
 }
 
-fn send_term(term: Term) {
+fn send_term(term: Term) -> Result<(), String> {
     match term {
         Term::Space => send_unicode(" "),
         Term::Enter => send_vk(VK_RETURN),
         Term::Tab => send_vk(VK_TAB),
         Term::Mark(ch) => {
             let mut buf = [0u8; 4];
-            send_unicode(ch.encode_utf8(&mut buf));
+            send_unicode(ch.encode_utf8(&mut buf))
         }
     }
 }
 
-fn send_unicode(text: &str) {
+fn send_unicode(text: &str) -> Result<(), String> {
     if text.is_empty() {
-        return;
+        return Ok(());
     }
     let mut inputs = Vec::with_capacity(text.encode_utf16().count() * 2);
     for unit in text.encode_utf16() {
@@ -54,12 +56,12 @@ fn send_unicode(text: &str) {
             KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
         ));
     }
-    send(&inputs);
+    send(&inputs)
 }
 
-fn send_backspaces(count: usize) {
+fn send_backspaces(count: usize) -> Result<(), String> {
     if count == 0 {
-        return;
+        return Ok(());
     }
     let mut inputs = Vec::with_capacity(count * 2);
     for _ in 0..count {
@@ -74,15 +76,15 @@ fn send_backspaces(count: usize) {
             KEYEVENTF_KEYUP,
         ));
     }
-    send(&inputs);
+    send(&inputs)
 }
 
-fn send_vk(vk: VIRTUAL_KEY) {
+fn send_vk(vk: VIRTUAL_KEY) -> Result<(), String> {
     let inputs = [
         key_input(vk, 0, Default::default()),
         key_input(vk, 0, KEYEVENTF_KEYUP),
     ];
-    send(&inputs);
+    send(&inputs)
 }
 
 fn key_input(
@@ -104,11 +106,25 @@ fn key_input(
     }
 }
 
-fn send(inputs: &[INPUT]) {
+fn send(inputs: &[INPUT]) -> Result<(), String> {
     if inputs.is_empty() {
-        return;
+        return Ok(());
     }
-    unsafe {
-        let _ = SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    let mut offset = 0;
+    let mut idle = 0;
+    while offset < inputs.len() {
+        let rest = &inputs[offset..];
+        let sent = unsafe { SendInput(rest, std::mem::size_of::<INPUT>() as i32) } as usize;
+        if sent == 0 {
+            idle += 1;
+            if idle >= 3 {
+                return Err("SendInput отправил не все клавиши".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
+        idle = 0;
+        offset += sent;
     }
+    Ok(())
 }

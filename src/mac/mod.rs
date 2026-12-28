@@ -118,12 +118,7 @@ extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
-    fn CFStringGetCString(
-        value: *const c_void,
-        buffer: *mut i8,
-        size: isize,
-        encoding: u32,
-    ) -> u8;
+    fn CFStringGetCString(value: *const c_void, buffer: *mut i8, size: isize, encoding: u32) -> u8;
     fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
     fn CFDictionaryCreate(
         allocator: *const c_void,
@@ -207,7 +202,7 @@ pub(super) fn toggle_pause() -> bool {
 pub(super) fn fix_current() {
     let rewrite = runtime().engine.force();
     if let Some(rewrite) = rewrite {
-        apply(rewrite);
+        apply_rewrite(rewrite);
     }
 }
 
@@ -556,7 +551,7 @@ fn on_shift(code: u16, flags: u64) {
         let rewrite = rt.engine.force();
         drop(rt);
         if let Some(rewrite) = rewrite {
-            apply(rewrite);
+            apply_rewrite(rewrite);
         }
     }
 }
@@ -593,7 +588,7 @@ fn on_key(event: *mut c_void, is_up: bool) -> bool {
         let rewrite = rt.engine.force();
         drop(rt);
         if let Some(rewrite) = rewrite {
-            apply(rewrite);
+            apply_rewrite(rewrite);
         }
         return true;
     }
@@ -610,7 +605,7 @@ fn on_key(event: *mut c_void, is_up: bool) -> bool {
         let rewrite = rt.engine.end_word(term, dict());
         drop(rt);
         if let Some(rewrite) = rewrite {
-            apply(rewrite);
+            apply_rewrite(rewrite);
             return true;
         }
         return false;
@@ -637,7 +632,7 @@ fn on_key(event: *mut c_void, is_up: bool) -> bool {
             let rewrite = rt.engine.end_word(term, dict());
             drop(rt);
             if let Some(rewrite) = rewrite {
-                apply(rewrite);
+                apply_rewrite(rewrite);
                 true
             } else {
                 false
@@ -675,74 +670,87 @@ fn secure_input() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-fn apply(rewrite: Rewrite) {
-    INJECTING.store(true, Ordering::SeqCst);
-    for _ in 0..rewrite.delete {
-        post_key(KEY_BACKSPACE, &[]);
+fn apply_rewrite(rewrite: Rewrite) {
+    if let Err(err) = apply(rewrite) {
+        eprintln!("Зябра: {err}");
     }
-    for ch in rewrite.insert.chars() {
-        post_char(ch);
-    }
-    if let Some(term) = rewrite.term {
-        match term {
-            Term::Space => post_key(KEY_SPACE, &[]),
-            Term::Enter => post_key(KEY_RETURN, &[]),
-            Term::Tab => post_key(KEY_TAB, &[]),
-            Term::Mark(ch) => post_char(ch),
-        }
-    }
-    for _ in 0..rewrite.spaces {
-        post_key(KEY_SPACE, &[]);
-    }
-    if let Some(on) = rewrite.caps {
-        set_caps(on);
-    }
-    INJECTING.store(false, Ordering::SeqCst);
-    switch_to(rewrite.switch_to);
 }
 
-fn set_caps(on: bool) {
+fn apply(rewrite: Rewrite) -> Result<(), String> {
+    INJECTING.store(true, Ordering::SeqCst);
+    let typed: Result<(), String> = (|| {
+        for _ in 0..rewrite.delete {
+            post_key(KEY_BACKSPACE, &[])?;
+        }
+        for ch in rewrite.insert.chars() {
+            post_char(ch)?;
+        }
+        if let Some(term) = rewrite.term {
+            match term {
+                Term::Space => post_key(KEY_SPACE, &[])?,
+                Term::Enter => post_key(KEY_RETURN, &[])?,
+                Term::Tab => post_key(KEY_TAB, &[])?,
+                Term::Mark(ch) => post_char(ch)?,
+            }
+        }
+        for _ in 0..rewrite.spaces {
+            post_key(KEY_SPACE, &[])?;
+        }
+        if let Some(on) = rewrite.caps {
+            set_caps(on)?;
+        }
+        Ok(())
+    })();
+    INJECTING.store(false, Ordering::SeqCst);
+    typed?;
+    switch_to(rewrite.switch_to);
+    Ok(())
+}
+
+fn set_caps(on: bool) -> Result<(), String> {
     let lit = unsafe { (CGEventSourceFlagsState(1) & FLAG_CAPS) != 0 };
     if lit != on {
-        post_caps_toggle();
+        post_caps_toggle()?;
     }
+    Ok(())
 }
 
-fn post_caps_toggle() {
+fn post_caps_toggle() -> Result<(), String> {
     let source = event_source();
     if source.is_null() {
-        return;
+        return Err("не удалось создать источник событий Caps Lock".into());
     }
     for down in [true, false] {
         unsafe {
             let event = CGEventCreateKeyboardEvent(source, KEY_CAPS, down);
             if event.is_null() {
-                continue;
+                return Err("не удалось создать событие Caps Lock".into());
             }
             CGEventSetIntegerValueField(event, FIELD_USER_DATA, MAGIC);
             CGEventPost(0, event);
             CFRelease(event);
         }
     }
+    Ok(())
 }
 
-fn post_char(ch: char) {
+fn post_char(ch: char) -> Result<(), String> {
     let mut units = [0u16; 2];
     let encoded = ch.encode_utf16(&mut units);
     let length = encoded.len();
-    post_key(0, &units[..length]);
+    post_key(0, &units[..length])
 }
 
-fn post_key(code: u16, units: &[u16]) {
+fn post_key(code: u16, units: &[u16]) -> Result<(), String> {
     let source = event_source();
     if source.is_null() {
-        return;
+        return Err("не удалось создать источник событий клавиатуры".into());
     }
     for down in [true, false] {
         unsafe {
             let event = CGEventCreateKeyboardEvent(source, code, down);
             if event.is_null() {
-                continue;
+                return Err("не удалось создать событие клавиши".into());
             }
             if !units.is_empty() {
                 CGEventKeyboardSetUnicodeString(event, units.len(), units.as_ptr());
@@ -753,4 +761,5 @@ fn post_key(code: u16, units: &[u16]) {
             CFRelease(event);
         }
     }
+    Ok(())
 }

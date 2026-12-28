@@ -158,7 +158,7 @@ fn handle_key(vk: u32, scan: u16, is_up: bool) -> bool {
         let rewrite = rt.engine.force();
         drop(rt);
         if let Some(rewrite) = rewrite {
-            super::send::apply(rewrite);
+            apply_rewrite(rewrite);
         }
         return true;
     }
@@ -188,7 +188,7 @@ fn handle_key(vk: u32, scan: u16, is_up: bool) -> bool {
         let rewrite = rt.engine.end_word(term, words);
         drop(rt);
         if let Some(rewrite) = rewrite {
-            super::send::apply(rewrite);
+            apply_rewrite(rewrite);
             return true;
         }
         return false;
@@ -207,7 +207,7 @@ fn handle_key(vk: u32, scan: u16, is_up: bool) -> bool {
             let rewrite = rt.engine.end_word(term, words);
             drop(rt);
             if let Some(rewrite) = rewrite {
-                super::send::apply(rewrite);
+                apply_rewrite(rewrite);
                 true
             } else {
                 false
@@ -309,10 +309,16 @@ fn handle_double_shift(vk: u32, is_up: bool) -> bool {
         let rewrite = rt.engine.force();
         drop(rt);
         if let Some(rewrite) = rewrite {
-            super::send::apply(rewrite);
+            apply_rewrite(rewrite);
         }
     }
     false
+}
+
+fn apply_rewrite(rewrite: zyabra::Rewrite) {
+    if let Err(err) = super::send::apply(rewrite) {
+        eprintln!("Зябра: {err}");
+    }
 }
 
 fn shift_is_held(rt: &super::Runtime, vk: u32) -> bool {

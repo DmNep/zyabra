@@ -52,22 +52,18 @@
 
 Нужны установленные раскладки: английская и русская ЙЦУКЕН.
 
-## Установка (Linux и macOS)
+## Установка
 
-Arch Linux, из AUR:
+Windows: exe из [релизов](https://github.com/DmNep/zyabra/releases/latest).
 
-```
-yay -S zyabra
-```
-
-macOS, через Homebrew:
+macOS Apple Silicon, через Homebrew:
 
 ```
-brew tap DmNep/zyabra https://github.com/DmNep/zyabra
+brew tap DmNep/zyabra
 brew install zyabra
 ```
 
-Windows: exe из релизов. Любой Linux: `cargo build --release` или бинарник из релизов.
+Linux: бинарник из релизов или `cargo build --release`.
 
 ## Linux
 

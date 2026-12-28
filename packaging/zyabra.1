@@ -1,0 +1,34 @@
+.TH ZYABRA 1 "December 2026" "Zyabra 0.1.15" "Keyboard Layout Switcher"
+.SH NAME
+zyabra \- local RU/EN keyboard layout switcher that stores nothing and never uses the network
+.SH SYNOPSIS
+.B zyabra
+[\fB\-\-key\fR \fICODE\fR]
+.br
+.B zyabra
+help
+.SH DESCRIPTION
+Zyabra watches keyboard events and fixes a word typed in the wrong layout,
+flipping the layout after Space, period, comma, or similar. Two leading
+capitals collapse to one; a fully capital word stays capital. Pause restores
+the previous case and Caps Lock. On macOS there is no Pause key: use the Fix
+button, \fB\-\-key 2sh\fR, or \fB\-\-key 0x71\fR (F15).
+.PP
+Zyabra stores nothing: the current word and one replacement stay in memory
+only. The clipboard is not used and no network connection is opened.
+.SH OPTIONS
+.TP
+.B \-\-key CODE
+Additional switching key next to Pause. CODE is a decimal number, hex with
+0x prefix, or 2sh. Windows: virtual key code (0x2C is Print Screen).
+Linux: evdev code (Print Screen is 99). macOS: Mac key code (0x71 is F15,
+0x2C is another key). 2sh converts a word on a second Shift press within
+0.4 s with no other key between; Shift itself is not swallowed, so capitals
+still work. The code is kept in the shortcut or command, not in Zyabra.
+.TP
+.B help
+Print usage to the console. The window has a Help button with the same text.
+.SH AUTHORS
+DmNep <https://github.com/DmNep>
+.SH LICENSE
+MIT

@@ -39,7 +39,11 @@ pub fn run(force: Option<Force>) -> Result<(), String> {
         force_key.and_then(force_key_label)
     };
     let display = ui::open(extra_key.as_deref())?;
-    let layout = layout::detect(display.as_ref().map(|display| (display.conn(), display.root())))?;
+    let layout = layout::detect(
+        display
+            .as_ref()
+            .map(|display| (display.conn(), display.root())),
+    )?;
     let keys = Keys::open()?;
     let caps = keys.caps_lit();
     if display.is_some() {
@@ -338,14 +342,16 @@ fn sync_caps(app: &mut App, on: bool) -> Result<(), String> {
 }
 
 fn switch_to(app: &mut App, script: Script) -> Result<(), String> {
-    let App { layout, display, .. } = app;
+    let App {
+        layout, display, ..
+    } = app;
     layout.switch(display.as_ref().map(|display| display.conn()), script)
 }
 
 fn type_text(keys: &mut Keys, script: Script, text: &str) -> Result<(), String> {
     for ch in text.chars() {
-        let chord = zyabra::chord_for(script, ch)
-            .ok_or_else(|| format!("нет клавиши для символа {ch}"))?;
+        let chord =
+            zyabra::chord_for(script, ch).ok_or_else(|| format!("нет клавиши для символа {ch}"))?;
         keys.tap(chord.code, chord.shift)?;
     }
     Ok(())
@@ -523,6 +529,12 @@ fn lock_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir).join("zyabra.lock");
     }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    PathBuf::from("/tmp").join(format!("zyabra-{user}.lock"))
+    PathBuf::from("/tmp").join(format!("zyabra-{}.lock", linux_uid()))
+}
+
+fn linux_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid())
+        .unwrap_or(0)
 }
