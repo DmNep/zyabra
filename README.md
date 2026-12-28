@@ -52,6 +52,23 @@
 
 Нужны установленные раскладки: английская и русская ЙЦУКЕН.
 
+## Установка (Linux и macOS)
+
+Arch Linux, из AUR:
+
+```
+yay -S zyabra
+```
+
+macOS, через Homebrew:
+
+```
+brew tap DmNep/zyabra https://github.com/DmNep/zyabra
+brew install zyabra
+```
+
+Windows: exe из релизов. Любой Linux: `cargo build --release` или бинарник из релизов.
+
 ## Linux
 
 Один файл `x86_64-unknown-linux-gnu` подходит обычным дистрибутивам с glibc. Отдельные сборки нужны только для другого процессора или для musl, не для каждого дистрибутива.
