@@ -1,0 +1,67 @@
+name: blood
+
+on:
+  push:
+    branches: [blood]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang (Blood needs Clang 16+)
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install Blood 0.0.28
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          ls -la "$RUNNER_TEMP/blood"
+          "$RUNNER_TEMP/blood/blood" --version
+      - name: blood test (core)
+        env:
+          BLOOD_STD_STORE: ${{ runner.temp }}/blood/std-store
+        run: |
+          cd blood
+          "$RUNNER_TEMP/blood/blood" --db "$RUNNER_TEMP/blood-db" test
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          ls -la "$RUNNER_TEMP/blood"
+          "$RUNNER_TEMP/blood/blood" --version
+      - name: blood test (core)
+        env:
+          BLOOD_STD_STORE: ${{ runner.temp }}/blood/std-store
+        run: |
+          cd blood
+          "$RUNNER_TEMP/blood/blood" --db "$RUNNER_TEMP/blood-db" test
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\blood"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip" -OutFile "$env:RUNNER_TEMP\blood.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\blood.zip" -DestinationPath $dir -Force
+          Get-ChildItem $dir
+          & "$dir\bin\blood.exe" --version
+      - name: blood test (core)
+        shell: pwsh
+        run: |
+          $env:BLOOD_STD_STORE = "$env:RUNNER_TEMP\blood\share\blood\std-store"
+          cd blood
+          & "$env:RUNNER_TEMP\blood\bin\blood.exe" --db "$env:RUNNER_TEMP\blood-db" test
