@@ -1,0 +1,5 @@
+Package {
+    name: "zyabra"
+    src: "src"
+    entry: "zyabra.main"
+}

@@ -1,0 +1,296 @@
+namespace zyabra
+
+// Port of zyabra/src/decide.rs.
+
+pub struct Change {
+    pub text: str,
+    pub typed_in: Script,
+    pub switch_to: Script,
+    pub release_caps: bool,
+}
+
+fn chars_of(word: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for ch in word.chars() {
+        out.push(ch)
+    }
+    out
+}
+
+fn letter_count(word: str) -> u64 {
+    let n: u64 = 0
+    for ch in word.chars() {
+        if std.text.is_alphabetic(ch) { n += 1 }
+    }
+    n
+}
+
+/// Lowercase `ch` and case-fold; the original uses full Unicode to_lowercase,
+/// the port only needs Latin and Cyrillic (the layouts it maps).
+fn lower_of(ch: std.text.Char) -> std.text.Char {
+    std.text.lower_char(ch)
+}
+
+fn upper_of(ch: std.text.Char) -> std.text.Char {
+    std.text.upper_char(ch)
+}
+
+fn is_upper(ch: std.text.Char) -> bool {
+    lower_of(ch) != ch
+}
+
+fn is_lower(ch: std.text.Char) -> bool {
+    upper_of(ch) != ch
+}
+
+/// Correct `word` when it is not a word in its own script but the same
+/// keystrokes are a word in the other one.
+pub fn autocorrect(word: str, dict: Dict) -> Option<Change> {
+    let script = script_of(word)?
+    let chars = chars_of(word)
+    let end = chars.len()
+    while end > 0 {
+        let tail_has_letter = false
+        for i in end..chars.len() {
+            if std.text.is_alphabetic(chars[i]) {
+                tail_has_letter = true
+                break
+            }
+        }
+        if tail_has_letter { break }
+        let stem = ""
+        for i in 0..end {
+            stem.push_char(chars[i])
+        }
+        if letter_count(stem) < 2 { break }
+        if dict.has(script, normalize(stem)) {
+            return fix_caps_lock(script, stem, chars, end)
+        }
+        if transpose(script, stem) is .Some(converted) {
+            if dict.has(script.other(), normalize(converted)) {
+                let text = drop_stuck_shift(converted)
+                for i in end..chars.len() {
+                    text.push_char(chars[i])
+                }
+                return .Some(Change {
+                    text,
+                    typed_in: script,
+                    switch_to: script.other(),
+                    release_caps: false,
+                })
+            }
+        }
+        if end == 0 { break }
+        let last = chars[end - 1]
+        if std.text.is_alphabetic(last) { break }
+        end -= 1
+    }
+    .None
+}
+
+/// Transpose the current word without asking the dictionary.
+pub fn force_convert(word: str) -> Option<Change> {
+    let script = script_of(word)?
+    let chars = chars_of(word)
+    let end = chars.len()
+    while end > 0 && !std.text.is_alphabetic(chars[end - 1]) {
+        end -= 1
+    }
+    if end == 0 { return .None }
+    let stem = ""
+    for i in 0..end {
+        stem.push_char(chars[i])
+    }
+    let converted = transpose(script, stem)?
+    if converted == stem { return .None }
+    let text = drop_stuck_shift(converted)
+    for i in end..chars.len() {
+        text.push_char(chars[i])
+    }
+    .Some(Change {
+        text,
+        typed_in: script,
+        switch_to: script.other(),
+        release_caps: false,
+    })
+}
+
+/// Caps Lock with Shift only on the first letter: `пРИВЕТ` -> `Привет`.
+fn fix_caps_lock(script: Script, stem: str, chars: Vec<std.text.Char>, end: u64) -> Option<Change> {
+    if invert_caps_lock(stem) is .Some(fixed) {
+        let text = fixed
+        for i in end..chars.len() {
+            text.push_char(chars[i])
+        }
+        .Some(Change {
+            text,
+            typed_in: script,
+            switch_to: script,
+            release_caps: true,
+        })
+    } else {
+        .None
+    }
+}
+
+fn invert_caps_lock(stem: str) -> Option<str> {
+    let chars = chars_of(stem)
+    if chars.len() == 0 { return .None }
+    let first = chars[0]
+    if !std.text.is_alphabetic(first) || !is_lower(first) {
+        return .None
+    }
+    let out = ""
+    out.push_char(upper_of(first))
+    let rest = false
+    for i in 1..chars.len() {
+        let ch = chars[i]
+        if !std.text.is_alphabetic(ch) || !is_upper(ch) {
+            return .None
+        }
+        rest = true
+        out.push_char(lower_of(ch))
+    }
+    if rest { .Some(out) } else { .None }
+}
+
+/// Shift held one key too long: `GHjljk;ftv` -> `Продолжаем`.
+fn drop_stuck_shift(move text: str) -> str {
+    let chars = chars_of(text)
+    let first_at: Option<u64> = .None
+    let second_at: Option<u64> = .None
+    for i in 0..chars.len() {
+        if std.text.is_alphabetic(chars[i]) {
+            if first_at is .None {
+                first_at = .Some(i)
+            } else if second_at is .None {
+                second_at = .Some(i)
+            }
+        }
+    }
+    let .Some(fi) = first_at else { return text }
+    let .Some(si) = second_at else { return text }
+    if !is_upper(chars[fi]) || !is_upper(chars[si]) {
+        return text
+    }
+    let lowered = false
+    for i in si + 1..chars.len() {
+        if std.text.is_alphabetic(chars[i]) {
+            if !is_lower(chars[i]) {
+                return text
+            }
+            lowered = true
+        }
+    }
+    if !lowered { return text }
+    let out = ""
+    for i in 0..chars.len() {
+        if i == si {
+            out.push_char(lower_of(chars[i]))
+        } else {
+            out.push_char(chars[i])
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+fn decide_dict() -> Dict {
+    Dict.new(
+        ["hello", "world", "on", "dog", "the", "cat"],
+        ["привет", "собака", "хорошо", "еще", "он", "не", "что", "сфе"],
+    )
+}
+
+test "switches_wrong_layout_words" {
+    let d = decide_dict()
+    assert autocorrect("ghbdtn", d) is .Some(Change { text: "привет", .. })
+    assert autocorrect("Ghbdtn", d) is .Some(Change { text: "Привет", .. })
+    assert autocorrect("cj,frf", d) is .Some(Change { text: "собака", .. })
+    assert autocorrect("[jhjij", d) is .Some(Change { text: "хорошо", .. })
+    assert autocorrect("руддщ", d) is .Some(Change { text: "hello", .. })
+    assert autocorrect("jy", d) is .Some(Change { text: "он", .. })
+    assert autocorrect("xnj", d) is .Some(Change { text: "что", .. })
+}
+
+test "stuck_shift_on_the_second_letter_becomes_one_capital" {
+    let d = Dict.new([], ["продолжаем", "привет", "собака"])
+    assert autocorrect("GHjljk;ftv", d) is .Some(Change { text: "Продолжаем", .. })
+    assert autocorrect("GHbdtn", d) is .Some(Change { text: "Привет", .. })
+    assert autocorrect("CJ,frf", d) is .Some(Change { text: "Собака", .. })
+    assert autocorrect("GHBDTN", d) is .Some(Change { text: "ПРИВЕТ", .. })
+    assert autocorrect("GhBdtn", d) is .Some(Change { text: "ПрИвет", .. })
+    assert force_convert("GHjljk;ftv") is .Some(Change { text: "Продолжаем", .. })
+}
+
+test "keeps_real_words_and_unknowns" {
+    let d = decide_dict()
+    assert autocorrect("hello", d) is .None
+    assert autocorrect("привет", d) is .None
+    assert autocorrect("on", d) is .None
+    assert autocorrect("asdf", d) is .None
+    assert autocorrect("q", d) is .None
+    assert autocorrect("cat", d) is .None
+    assert autocorrect("сфе", d) is .None
+}
+
+test "peels_trailing_punctuation" {
+    let d = decide_dict()
+    assert autocorrect("ghbdtn,", d) is .Some(Change { text: "привет,", .. })
+    assert autocorrect("ghbdtn.", d) is .Some(Change { text: "привет.", .. })
+    assert autocorrect("hello,", d) is .None
+}
+
+test "caps_lock_on_the_first_letter_flips_case" {
+    let d = decide_dict()
+    let ru = autocorrect("пРИВЕТ", d) ?? Change { text: "", typed_in: .Ru, switch_to: .Ru, release_caps: false }
+    assert ru.text == "Привет"
+    assert ru.typed_in == .Ru
+    assert ru.switch_to == .Ru
+    assert ru.release_caps
+    assert !(autocorrect("ghbdtn", d) ?? Change { text: "", typed_in: .Ru, switch_to: .Ru, release_caps: false }).release_caps
+    assert autocorrect("пРИВЕТ,", d) is .Some(Change { text: "Привет,", .. })
+
+    let en = autocorrect("hELLO", d) ?? Change { text: "", typed_in: .Ru, switch_to: .Ru, release_caps: false }
+    assert en.text == "Hello"
+    assert en.typed_in == .En
+    assert en.switch_to == .En
+    assert autocorrect("hELLO,", d) is .Some(Change { text: "Hello,", .. })
+
+    let yo = Dict.new([], ["ежик"])
+    assert autocorrect("ёЖИК", yo) is .Some(Change { text: "Ёжик", .. })
+    let short = Dict.new([], ["на"])
+    assert autocorrect("нА", short) is .Some(Change { text: "На", .. })
+    let abbr = Dict.new(["ios"], ["сша"])
+    assert autocorrect("iOS", abbr) is .Some(Change { text: "Ios", .. })
+    assert autocorrect("сША", abbr) is .Some(Change { text: "Сша", .. })
+}
+
+test "other_case_patterns_stay" {
+    let d = decide_dict()
+    assert autocorrect("ПРИВЕТ", d) is .None
+    assert autocorrect("ПРивет", d) is .None
+    assert autocorrect("пРивет", d) is .None
+    assert autocorrect("Привет", d) is .None
+    assert autocorrect("привет", d) is .None
+    assert autocorrect("HELLO", d) is .None
+    assert autocorrect("HEllo", d) is .None
+    assert autocorrect("Hello", d) is .None
+    let unknown = Dict.new([], [])
+    assert autocorrect("пРИВЕТ", unknown) is .None
+}
+
+test "yo_matches_dictionary_without_yo" {
+    let d = decide_dict()
+    assert autocorrect("ещё", d) is .None
+}
+
+test "force_ignores_dictionary" {
+    assert force_convert("asdf") is .Some(Change { text: "фыва", .. })
+    assert force_convert("ghbdtn,") is .Some(Change { text: "привет,", .. })
+    assert force_convert("cj,frf") is .Some(Change { text: "собака", .. })
+}
+
+// timing probe 1
+

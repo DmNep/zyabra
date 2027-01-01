@@ -1,0 +1,155 @@
+namespace zyabra
+
+// Port of zyabra/src/args.rs (command line, help and key-code parsing).
+
+pub const USAGE: str = "Зябра [--key КОД]\nЗябра help\n\nКОД - дополнительная клавиша перекладывания, рядом с Pause.\nДесятичное число, шестнадцатеричное с префиксом 0x, или 2sh.\nWindows: виртуальный код клавиши. Linux: код evdev. macOS: код клавиши Mac.\n2sh - второе нажатие Shift подряд, сама клавиша при этом не глотается.\n\nБез аргумента работает только Pause. Зябра этот код никуда не записывает.\n"
+
+pub fn help_text(program: str) -> str {
+    "$USAGE\nЯрлык Windows, поле \"Объект\":\n\"$program\" --key 0x2C\n\"$program\" --key 2sh\n\nКавычки вокруг пути нужны, если в нём есть пробел.\n0x2C на Windows - Print Screen. На Linux та же клавиша - 99.\nНа macOS клавиши Pause нет. F15 - 0x71. 0x2C там другая клавиша.\n2sh перекладывает слово со второго Shift подряд, не позже 0,4 с и без другой клавиши между ними. Удержание Shift не считается.\nПока Зябра уже запущена, повторный запуск новый код не подхватывает.\n"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Force {
+    Key(u32),
+    DoubleShift,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Launch {
+    Run(Option<Force>),
+    Help,
+}
+
+pub fn parse_args(args: Vec<str>) -> Result<Launch, str> {
+    let force_key: Option<Force> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" || std.text.eq_ignore_ascii_case(arg, "help") {
+            return .Ok(.Help)
+        }
+        let inline: Option<str> = if arg.starts_with("--key=") {
+            .Some(arg[6..].clone())
+        } else {
+            .None
+        }
+        if arg == "--key" || inline is .Some(_) {
+            if force_key is .Some(_) {
+                return .Err("клавиша указана дважды\n\n$USAGE")
+            }
+            let value: str = if inline is .Some(text) {
+                text
+            } else {
+                i += 1
+                if i >= args.len() {
+                    return .Err("после --key нужен код клавиши\n\n$USAGE")
+                }
+                args[i].clone()
+            }
+            match parse_force(value) {
+                .Ok(f) => {
+                    force_key = .Some(f)
+                },
+                .Err(err) => {
+                    return .Err(err.clone())
+                },
+            }
+            i += 1
+            continue
+        }
+        return .Err("неизвестный аргумент $arg\n\n$USAGE")
+    }
+    .Ok(.Run(force_key))
+}
+
+fn parse_force(text: str) -> Result<Force, str> {
+    if std.text.eq_ignore_ascii_case(text, "2sh") {
+        return .Ok(.DoubleShift)
+    }
+    let code = parse_code(text)
+    match code {
+        .Ok(c) => .Ok(.Key(c)),
+        .Err(e) => .Err(e),
+    }
+}
+
+fn digit_value(ch: std.text.Char, radix: u32) -> Option<u32> {
+    let u: u32 = ch
+    let d: u32 = if u >= 0x30u32 && u <= 0x39u32 {
+        u - 0x30u32
+    } else if u >= 0x41u32 && u <= 0x5Au32 {
+        u - 0x41u32 + 10u32
+    } else if u >= 0x61u32 && u <= 0x7Au32 {
+        u - 0x61u32 + 10u32
+    } else {
+        return .None
+    }
+    if d >= radix { return .None }
+    .Some(d)
+}
+
+fn parse_code(text: str) -> Result<u32, str> {
+    let hex = text.starts_with("0x") || text.starts_with("0X")
+    let digits: str = if hex { text[2..] } else { text }
+    let radix: u32 = if hex { 16u32 } else { 10u32 }
+    if digits.is_empty() {
+        return .Err("пустой код клавиши\n\n$USAGE")
+    }
+    let value: u32 = 0
+    for ch in digits.chars() {
+        let d = digit_value(ch, radix)
+        if d is .None {
+            return .Err("непонятный код клавиши $text\n\n$USAGE")
+        }
+        if d is .Some(dv) {
+            value = value * radix + dv
+        }
+        if value > 0xFFFFu32 {
+            return .Err("код клавиши вне диапазона 1…FFFF\n\n$USAGE")
+        }
+    }
+    if value == 0u32 {
+        return .Err("код клавиши вне диапазона 1…FFFF\n\n$USAGE")
+    }
+    .Ok(value)
+}
+
+// ---------------------------------------------------------------- tests
+
+fn is_ok_run(r: Result<Launch, str>, want: Option<Force>) -> bool {
+    match r {
+        .Ok(.Run(f)) => f == want,
+        _ => false,
+    }
+}
+
+test "reads_a_decimal_or_hex_key" {
+    assert is_ok_run(parse_args([]), .None)
+    assert is_ok_run(parse_args(["--key", "44"]), .Some(.Key(0x2C)))
+    assert is_ok_run(parse_args(["--key", "0x2C"]), .Some(.Key(44)))
+    assert is_ok_run(parse_args(["--key=0x2c"]), .Some(.Key(44)))
+    assert is_ok_run(parse_args(["--key", "2sh"]), .Some(.DoubleShift))
+    assert is_ok_run(parse_args(["--key=2SH"]), .Some(.DoubleShift))
+    assert parse_args(["--help"]) is .Ok(.Help)
+    assert parse_args(["-h"]) is .Ok(.Help)
+    assert parse_args(["help"]) is .Ok(.Help)
+    assert parse_args(["Help"]) is .Ok(.Help)
+}
+
+test "help_shows_the_shortcut_target" {
+    let text = help_text(r"C:\zyabra\zyabra.exe")
+    assert text.contains("Зябра help")
+    assert text.contains("Объект")
+    assert text.contains("\"C:\\zyabra\\zyabra.exe\" --key 0x2C")
+    assert text.contains("\"C:\\zyabra\\zyabra.exe\" --key 2sh")
+    assert text.contains("0x71")
+    assert parse_args(["--key", "help"]).is_err()
+}
+
+test "rejects_a_bad_key" {
+    assert parse_args(["--key"]).is_err()
+    assert parse_args(["--key", "0"]).is_err()
+    assert parse_args(["--key", "xyz"]).is_err()
+    assert parse_args(["--key", "0x2C", "--key", "1"]).is_err()
+    assert parse_args(["--pause"]).is_err()
+}

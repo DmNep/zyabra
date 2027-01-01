@@ -1,0 +1,351 @@
+namespace zyabra
+
+// Port of zyabra/src/keymap.rs: physical US QWERTY <-> Russian ЙЦУКЕН keys.
+// Scope: the per-keystroke hot path (classify, chord_for, other_char,
+// other_mark, transpose, script_of). macOS-only keycode tables are not ported.
+
+@derive(Copy, Eq, Show)
+pub enum Script { En, Ru }
+
+pub fn Script.other(s: Script) -> Script {
+    match s {
+        .En => .Ru,
+        .Ru => .En,
+    }
+}
+
+@derive(Copy)
+pub enum Term { Space, Enter, Tab, Mark(std.text.Char) }
+
+@derive(Copy)
+pub enum KeyClass { Glyph(std.text.Char), End(Term), Other }
+
+@derive(Copy)
+pub struct KeyDef {
+    scan: u16,
+    en: std.text.Char,
+    ru: std.text.Char,
+    en_shift: Option<std.text.Char>,
+    ru_shift: Option<std.text.Char>,
+}
+
+@derive(Copy)
+struct NumDef {
+    scan: u16,
+    plain: std.text.Char,
+    en_shift: std.text.Char,
+    ru_shift: std.text.Char,
+}
+
+const KEYS: [KeyDef; 34] = [
+    KeyDef { scan: 0x29u16, en: std.text.Char('`'), ru: std.text.Char('ё'), en_shift: .Some(std.text.Char('~')), ru_shift: .None },
+    KeyDef { scan: 0x10u16, en: std.text.Char('q'), ru: std.text.Char('й'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x11u16, en: std.text.Char('w'), ru: std.text.Char('ц'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x12u16, en: std.text.Char('e'), ru: std.text.Char('у'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x13u16, en: std.text.Char('r'), ru: std.text.Char('к'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x14u16, en: std.text.Char('t'), ru: std.text.Char('е'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x15u16, en: std.text.Char('y'), ru: std.text.Char('н'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x16u16, en: std.text.Char('u'), ru: std.text.Char('г'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x17u16, en: std.text.Char('i'), ru: std.text.Char('ш'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x18u16, en: std.text.Char('o'), ru: std.text.Char('щ'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x19u16, en: std.text.Char('p'), ru: std.text.Char('з'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x1Au16, en: std.text.Char('['), ru: std.text.Char('х'), en_shift: .Some(std.text.Char('{')), ru_shift: .None },
+    KeyDef { scan: 0x1Bu16, en: std.text.Char(']'), ru: std.text.Char('ъ'), en_shift: .Some(std.text.Char('}')), ru_shift: .None },
+    KeyDef { scan: 0x1Eu16, en: std.text.Char('a'), ru: std.text.Char('ф'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x1Fu16, en: std.text.Char('s'), ru: std.text.Char('ы'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x20u16, en: std.text.Char('d'), ru: std.text.Char('в'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x21u16, en: std.text.Char('f'), ru: std.text.Char('а'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x22u16, en: std.text.Char('g'), ru: std.text.Char('п'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x23u16, en: std.text.Char('h'), ru: std.text.Char('р'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x24u16, en: std.text.Char('j'), ru: std.text.Char('о'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x25u16, en: std.text.Char('k'), ru: std.text.Char('л'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x26u16, en: std.text.Char('l'), ru: std.text.Char('д'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x27u16, en: std.text.Char(';'), ru: std.text.Char('ж'), en_shift: .Some(std.text.Char(':')), ru_shift: .None },
+    KeyDef { scan: 0x28u16, en: std.text.Char('\''), ru: std.text.Char('э'), en_shift: .Some(std.text.Char('"')), ru_shift: .None },
+    KeyDef { scan: 0x2Cu16, en: std.text.Char('z'), ru: std.text.Char('я'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x2Du16, en: std.text.Char('x'), ru: std.text.Char('ч'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x2Eu16, en: std.text.Char('c'), ru: std.text.Char('с'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x2Fu16, en: std.text.Char('v'), ru: std.text.Char('м'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x30u16, en: std.text.Char('b'), ru: std.text.Char('и'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x31u16, en: std.text.Char('n'), ru: std.text.Char('т'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x32u16, en: std.text.Char('m'), ru: std.text.Char('ь'), en_shift: .None, ru_shift: .None },
+    KeyDef { scan: 0x33u16, en: std.text.Char(','), ru: std.text.Char('б'), en_shift: .Some(std.text.Char('<')), ru_shift: .None },
+    KeyDef { scan: 0x34u16, en: std.text.Char('.'), ru: std.text.Char('ю'), en_shift: .Some(std.text.Char('>')), ru_shift: .None },
+    KeyDef { scan: 0x35u16, en: std.text.Char('/'), ru: std.text.Char('.'), en_shift: .Some(std.text.Char('?')), ru_shift: .Some(std.text.Char(',')) },
+]
+
+const NUMS: [NumDef; 12] = [
+    NumDef { scan: 0x02u16, plain: std.text.Char('1'), en_shift: std.text.Char('!'), ru_shift: std.text.Char('!') },
+    NumDef { scan: 0x03u16, plain: std.text.Char('2'), en_shift: std.text.Char('@'), ru_shift: std.text.Char('"') },
+    NumDef { scan: 0x04u16, plain: std.text.Char('3'), en_shift: std.text.Char('#'), ru_shift: std.text.Char('№') },
+    NumDef { scan: 0x05u16, plain: std.text.Char('4'), en_shift: std.text.Char('$'), ru_shift: std.text.Char(';') },
+    NumDef { scan: 0x06u16, plain: std.text.Char('5'), en_shift: std.text.Char('%'), ru_shift: std.text.Char('%') },
+    NumDef { scan: 0x07u16, plain: std.text.Char('6'), en_shift: std.text.Char('^'), ru_shift: std.text.Char(':') },
+    NumDef { scan: 0x08u16, plain: std.text.Char('7'), en_shift: std.text.Char('&'), ru_shift: std.text.Char('?') },
+    NumDef { scan: 0x09u16, plain: std.text.Char('8'), en_shift: std.text.Char('*'), ru_shift: std.text.Char('*') },
+    NumDef { scan: 0x0Au16, plain: std.text.Char('9'), en_shift: std.text.Char('('), ru_shift: std.text.Char('(') },
+    NumDef { scan: 0x0Bu16, plain: std.text.Char('0'), en_shift: std.text.Char(')'), ru_shift: std.text.Char(')') },
+    NumDef { scan: 0x0Cu16, plain: std.text.Char('-'), en_shift: std.text.Char('_'), ru_shift: std.text.Char('_') },
+    NumDef { scan: 0x0Du16, plain: std.text.Char('='), en_shift: std.text.Char('+'), ru_shift: std.text.Char('+') },
+]
+
+@derive(Copy, Eq, Show)
+pub struct Chord { pub code: u16, pub shift: bool }
+
+pub fn chord_for(script: Script, ch: std.text.Char) -> Option<Chord> {
+    let lower = std.text.lower_char(ch)
+    let letter = std.text.is_alphabetic(ch)
+    for key in KEYS {
+        let base = match script {
+            .En => key.en,
+            .Ru => key.ru,
+        }
+        let shifted = match script {
+            .En => key.en_shift,
+            .Ru => key.ru_shift,
+        }
+        if letter && base == lower {
+            return .Some(Chord { code: key.scan, shift: std.text.lower_char(ch) != ch })
+        }
+        if !letter && base == ch {
+            return .Some(Chord { code: key.scan, shift: false })
+        }
+        if !letter && opt_char_is(shifted, ch) {
+            return .Some(Chord { code: key.scan, shift: true })
+        }
+    }
+    for num in NUMS {
+        if num.plain == ch {
+            return .Some(Chord { code: num.scan, shift: false })
+        }
+        let shifted = match script {
+            .En => num.en_shift,
+            .Ru => num.ru_shift,
+        }
+        if shifted == ch {
+            return .Some(Chord { code: num.scan, shift: true })
+        }
+    }
+    .None
+}
+
+pub fn classify(scan: u16, shift: bool, caps: bool, script: Script) -> KeyClass {
+    let sc = scan & 0xFFu16
+    for def in KEYS {
+        if def.scan == sc {
+            return class_letter_key(def, shift, caps, script)
+        }
+    }
+    for def in NUMS {
+        if def.scan == sc {
+            let ch = if shift {
+                match script {
+                    .En => def.en_shift,
+                    .Ru => def.ru_shift,
+                }
+            } else {
+                def.plain
+            }
+            return .End(.Mark(ch))
+        }
+    }
+    .Other
+}
+
+fn class_letter_key(def: KeyDef, shift: bool, caps: bool, script: Script) -> KeyClass {
+    let base = match script {
+        .En => def.en,
+        .Ru => def.ru,
+    }
+    let produced = if std.text.is_alphabetic(base) {
+        let upper = shift != caps
+        if upper { std.text.upper_char(base) } else { base }
+    } else if shift {
+        match match script {
+            .En => def.en_shift,
+            .Ru => def.ru_shift,
+        } {
+            .Some(ch) => ch,
+            .None => return .Other,
+        }
+    } else {
+        base
+    }
+
+    let other_is_letter = match other_char(script, produced) {
+        .Some(ch) => std.text.is_alphabetic(ch),
+        .None => false,
+    }
+    if std.text.is_alphabetic(produced) || other_is_letter {
+        .Glyph(produced)
+    } else {
+        .End(.Mark(produced))
+    }
+}
+
+/// What `ch`, typed in `from`, becomes on the same key in the other layout.
+/// `!` stays `!`. A Russian comma (Shift+/) becomes `?`, and English `&` becomes `?`.
+pub fn other_mark(from: Script, ch: std.text.Char) -> Option<std.text.Char> {
+    let chord = chord_for(from, ch)?
+    match classify(chord.code, chord.shift, false, from.other()) {
+        .Glyph(out) => .Some(out),
+        .End(.Mark(out)) => .Some(out),
+        .End(_) => .None,
+        .Other => .None,
+    }
+}
+
+pub fn other_char(from: Script, ch: std.text.Char) -> Option<std.text.Char> {
+    let lower = std.text.lower_char(ch)
+    let upper = std.text.lower_char(ch) != ch
+    for key in KEYS {
+        let src = match from {
+            .En => key.en,
+            .Ru => key.ru,
+        }
+        if src == lower {
+            let dst = match from {
+                .En => key.ru,
+                .Ru => key.en,
+            }
+            return .Some(if upper { std.text.upper_char(dst) } else { dst })
+        }
+    }
+    .None
+}
+
+pub fn transpose(from: Script, word: str) -> Option<str> {
+    let out = ""
+    for ch in word.chars() {
+        let converted = other_char(from, ch)?
+        out.push_char(converted)
+    }
+    .Some(out)
+}
+
+/// Script of the letters in `word`. Punctuation is ignored.
+/// Mixed Cyrillic and Latin returns `None`.
+pub fn script_of(word: str) -> Option<Script> {
+    let seen: Option<Script> = .None
+    for ch in word.chars() {
+        let u: u32 = ch
+        let script: Option<Script> = if (u >= 0x61u32 && u <= 0x7Au32) || (u >= 0x41u32 && u <= 0x5Au32) {
+            .Some(.En)
+        } else if is_cyrillic(u) {
+            .Some(.Ru)
+        } else {
+            .None
+        }
+        if script is .Some(s) {
+            match seen {
+                .None => seen = .Some(s),
+                .Some(prev) => {
+                    if prev != s { return .None }
+                },
+            }
+        }
+    }
+    seen
+}
+
+fn is_cyrillic(u: u32) -> bool {
+    (u >= 0x430u32 && u <= 0x44Fu32)
+        || (u >= 0x410u32 && u <= 0x42Fu32)
+        || u == 0x451u32
+        || u == 0x401u32
+}
+
+
+fn opt_char_is(o: Option<std.text.Char>, want: std.text.Char) -> bool {
+    match o {
+        .Some(c) => c == want,
+        .None => false,
+    }
+}
+
+pub fn glyph_is(k: KeyClass, want: std.text.Char) -> bool {
+    match k {
+        .Glyph(c) => c == want,
+        _ => false,
+    }
+}
+
+pub fn end_mark_is(k: KeyClass, want: std.text.Char) -> bool {
+    match k {
+        .End(.Mark(c)) => c == want,
+        _ => false,
+    }
+}
+
+pub fn term_eq(a: Term, b: Term) -> bool {
+    match (a, b) {
+        (.Space, .Space) => true,
+        (.Enter, .Enter) => true,
+        (.Tab, .Tab) => true,
+        (.Mark(x), .Mark(y)) => x == y,
+        _ => false,
+    }
+}
+
+pub fn term_is(o: Option<Term>, want: Term) -> bool {
+    match o {
+        .Some(t) => term_eq(t, want),
+        .None => false,
+    }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "every_key_roundtrips" {
+    for key in KEYS {
+        let ru = other_char(.En, key.en) ?? std.text.Char('?')
+        let en = other_char(.Ru, key.ru) ?? std.text.Char('?')
+        assert ru == key.ru
+        assert en == key.en
+        assert (other_char(.Ru, ru) ?? std.text.Char('?')) == key.en
+        assert (other_char(.En, en) ?? std.text.Char('?')) == key.ru
+    }
+}
+
+test "classic_words" {
+    assert transpose(.En, "ghbdtn") is .Some("привет")
+    assert transpose(.Ru, "привет") is .Some("ghbdtn")
+    assert transpose(.En, "cj,frf") is .Some("собака")
+    assert transpose(.En, "[jhjij") is .Some("хорошо")
+    assert transpose(.En, "Ghbdtn") is .Some("Привет")
+    assert transpose(.Ru, "руддщ") is .Some("hello")
+    assert opt_char_is(other_mark(.Ru, std.text.Char(',')), std.text.Char('?'))
+    assert opt_char_is(other_mark(.En, std.text.Char('&')), std.text.Char('?'))
+    assert opt_char_is(other_mark(.En, std.text.Char('!')), std.text.Char('!'))
+    assert opt_char_is(other_mark(.Ru, std.text.Char('?')), std.text.Char('&'))
+}
+
+test "classify_letters_and_punctuation" {
+    assert glyph_is(classify(0x10u16, false, false, .En), std.text.Char('q'))
+    assert glyph_is(classify(0x10u16, false, false, .Ru), std.text.Char('й'))
+    assert glyph_is(classify(0x10u16, true, false, .En), std.text.Char('Q'))
+    assert glyph_is(classify(0x10u16, true, true, .En), std.text.Char('q'))
+    assert glyph_is(classify(0x33u16, false, false, .En), std.text.Char(','))
+    assert end_mark_is(classify(0x33u16, true, false, .En), std.text.Char('<'))
+    assert glyph_is(classify(0x33u16, false, false, .Ru), std.text.Char('б'))
+    assert glyph_is(classify(0x33u16, true, false, .Ru), std.text.Char('Б'))
+    assert end_mark_is(classify(0x35u16, false, false, .En), std.text.Char('/'))
+    assert end_mark_is(classify(0x35u16, false, false, .Ru), std.text.Char('.'))
+    assert end_mark_is(classify(0x35u16, true, false, .Ru), std.text.Char(','))
+    assert end_mark_is(classify(0x02u16, false, false, .En), std.text.Char('1'))
+    assert end_mark_is(classify(0x04u16, true, false, .Ru), std.text.Char('№'))
+    assert glyph_is(classify(0x29u16, false, false, .Ru), std.text.Char('ё'))
+    assert classify(0x00u16, false, false, .En) is .Other
+}
+
+test "chords_match_the_keymap" {
+    assert chord_for(.En, std.text.Char('q')) == .Some(Chord { code: 0x10u16, shift: false })
+    assert chord_for(.Ru, std.text.Char('й')) == .Some(Chord { code: 0x10u16, shift: false })
+    assert chord_for(.Ru, std.text.Char('Й')) == .Some(Chord { code: 0x10u16, shift: true })
+    assert chord_for(.En, std.text.Char(',')) == .Some(Chord { code: 0x33u16, shift: false })
+    assert chord_for(.Ru, std.text.Char('б')) == .Some(Chord { code: 0x33u16, shift: false })
+    for ch in "привет".chars() {
+        let chord = chord_for(.Ru, ch) ?? Chord { code: 0u16, shift: false }
+        assert glyph_is(classify(chord.code, chord.shift, false, .Ru), ch)
+    }
+}

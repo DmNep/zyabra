@@ -1,0 +1,66 @@
+namespace zyabra
+
+// Port of zyabra/src/shiftpair.rs.
+// Times are nanoseconds (std.perf.now_ns), the gap is 400 ms.
+
+pub const DOUBLE_SHIFT_GAP: u64 = 400_000_000u64
+
+pub struct ShiftPair {
+    armed: Option<u64>,
+}
+
+pub fn ShiftPair.new() -> ShiftPair {
+    ShiftPair { armed: .None }
+}
+
+pub fn ShiftPair.clear(mut p: ShiftPair) {
+    p.armed = .None
+}
+
+/// A Shift that was not already held went down. `true` when this press
+/// completes the pair.
+pub fn ShiftPair.press(mut p: ShiftPair, now: u64) -> bool {
+    let pressed = match p.armed {
+        .Some(at) => {
+            let since = if now >= at { now - at } else { 0u64 }
+            if since <= DOUBLE_SHIFT_GAP {
+                p.armed = .None
+                true
+            } else {
+                p.armed = .Some(now)
+                false
+            }
+        },
+        .None => {
+            p.armed = .Some(now)
+            false
+        },
+    }
+    pressed
+}
+
+// ---------------------------------------------------------------- tests
+
+test "second_press_inside_the_gap_fires" {
+    let pair = ShiftPair.new()
+    let start = 0u64
+    assert !pair.press(start)
+    assert pair.press(start + 400_000_000u64)
+    assert !pair.press(start + 400_000_000u64)
+}
+
+test "a_late_press_starts_over" {
+    let pair = ShiftPair.new()
+    let start = 0u64
+    assert !pair.press(start)
+    assert !pair.press(start + 401_000_000u64)
+    assert pair.press(start + 700_000_000u64)
+}
+
+test "another_key_cancels_the_first_press" {
+    let pair = ShiftPair.new()
+    let start = 0u64
+    assert !pair.press(start)
+    pair.clear()
+    assert !pair.press(start + 10_000_000u64)
+}

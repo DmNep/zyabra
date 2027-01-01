@@ -1,0 +1,587 @@
+namespace zyabra
+
+// Port of zyabra/src/engine.rs (the state machine for the current word).
+
+const MAX_WORD: u64 = 48
+
+pub struct Rewrite {
+    pub delete: u64,
+    pub insert: str,
+    pub switch_to: Script,
+    pub term: Option<Term>,
+    pub spaces: u8,
+    pub caps: Option<bool>,
+}
+
+struct Saved {
+    original: str,
+    original_script: Script,
+    inserted: str,
+    inserted_script: Script,
+    term: Option<Term>,
+    term_script: Script,
+    literal_term: bool,
+    extra_spaces: u8,
+    original_caps: Option<bool>,
+    inserted_caps: Option<bool>,
+}
+
+pub struct Engine {
+    buf: Vec<std.text.Char>,
+    overflow: bool,
+    last: Option<Saved>,
+    skip_auto: bool,
+}
+
+fn char_len(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
+    }
+    n
+}
+
+pub fn Engine.new() -> Engine {
+    Engine { buf: [], overflow: false, last: .None, skip_auto: false }
+}
+
+pub fn Engine.forget(mut e: Engine) {
+    e.buf.clear()
+    e.overflow = false
+    e.last = .None
+    e.skip_auto = false
+}
+
+pub fn Engine.push_glyph(mut e: Engine, ch: std.text.Char) {
+    if e.overflow {
+        return
+    }
+    if e.buf.len() >= MAX_WORD {
+        e.buf.clear()
+        e.overflow = true
+        return
+    }
+    e.buf.push(ch)
+}
+
+pub fn Engine.backspace(mut e: Engine) {
+    if e.overflow {
+        return
+    }
+    if e.buf.is_empty() {
+        // The user is deleting already committed text.
+        e.last = .None
+        e.skip_auto = true
+    } else {
+        let _ = e.buf.pop() ?? std.text.Char(' ')
+    }
+}
+
+pub fn Engine.cancel(mut e: Engine) {
+    e.buf.clear()
+    e.overflow = false
+    e.last = .None
+    e.skip_auto = false
+}
+
+/// Caret moved: arrows, click, Home, End, Delete.
+pub fn Engine.caret_moved(mut e: Engine) {
+    if !e.buf.is_empty() || e.last.is_some() || e.overflow {
+        e.skip_auto = true
+    }
+    e.buf.clear()
+    e.overflow = false
+    e.last = .None
+}
+
+pub fn Engine.end_word(mut e: Engine, term: Term, dict: Dict) -> Option<Rewrite> {
+    let original = ""
+    for ch in e.buf {
+        original.push_char(ch)
+    }
+    let overflow = e.overflow
+    e.buf.clear()
+    e.overflow = false
+    if overflow {
+        e.last = .None
+        e.skip_auto = false
+        return .None
+    }
+    if original.is_empty() {
+        if term is .Space {
+            let prev = e.last.take()
+            match move prev {
+                .Some(saved) => {
+                    if saved.extra_spaces < 255u8 {
+                        saved.extra_spaces += 1u8
+                    }
+                    e.last = .Some(saved)
+                },
+                .None => {},
+            }
+        } else {
+            e.last = .None
+        }
+        return .None
+    }
+    e.last = .None
+    let skip_auto = e.skip_auto
+    e.skip_auto = false
+    let .Some(change) = autocorrect(original, dict) else {
+        e.remember_literal(original, term)
+        return .None
+    }
+    if skip_auto && change.switch_to != change.typed_in {
+        e.remember_literal(original, term)
+        return .None
+    }
+    let caps: Option<bool> = if change.release_caps { .Some(false) } else { .None }
+    let rewrite = Rewrite {
+        delete: char_len(original),
+        insert: change.text.clone(),
+        switch_to: change.switch_to,
+        term: .Some(present_term(term, change.typed_in, change.switch_to)),
+        spaces: 0u8,
+        caps,
+    }
+    e.last = .Some(Saved {
+        original,
+        original_script: change.typed_in,
+        inserted: change.text,
+        inserted_script: change.switch_to,
+        term: .Some(term),
+        term_script: change.typed_in,
+        literal_term: false,
+        extra_spaces: 0u8,
+        original_caps: if change.release_caps { .Some(true) } else { .None },
+        inserted_caps: caps,
+    })
+    .Some(rewrite)
+}
+
+/// The word stayed on screen. Pause can still transpose it.
+fn Engine.remember_literal(mut e: Engine, shown: str, term: Term) {
+    if force_convert(shown) is .Some(change) {
+        e.last = .Some(Saved {
+            original: change.text,
+            original_script: change.switch_to,
+            inserted: shown.clone(),
+            inserted_script: change.typed_in,
+            term: .Some(term),
+            term_script: change.typed_in,
+            literal_term: true,
+            extra_spaces: 0u8,
+            original_caps: .None,
+            inserted_caps: .None,
+        })
+    }
+}
+
+/// Pause: convert the unfinished word, or swap the last replacement again.
+pub fn Engine.force(mut e: Engine) -> Option<Rewrite> {
+    if e.buf.is_empty() || e.overflow {
+        e.overflow = false
+        e.buf.clear()
+        e.skip_auto = false
+        return e.undo()
+    }
+    e.skip_auto = false
+    let original = ""
+    for ch in e.buf {
+        original.push_char(ch)
+    }
+    e.buf.clear()
+    let change = force_convert(original)?
+    let rewrite = Rewrite {
+        delete: char_len(original),
+        insert: change.text.clone(),
+        switch_to: change.switch_to,
+        term: .None,
+        spaces: 0u8,
+        caps: .None,
+    }
+    e.last = .Some(Saved {
+        original,
+        original_script: change.typed_in,
+        inserted: change.text,
+        inserted_script: change.switch_to,
+        term: .None,
+        term_script: change.typed_in,
+        literal_term: false,
+        extra_spaces: 0u8,
+        original_caps: .None,
+        inserted_caps: .None,
+    })
+    .Some(rewrite)
+}
+
+fn Engine.undo(mut e: Engine) -> Option<Rewrite> {
+    let saved = e.last.take()?
+    let term_len: u64 = if saved.term is .Some(_) { 1u64 } else { 0u64 }
+    let switch_to = saved.original_script
+    let term_out: Option<Term> = match saved.term {
+        .Some(t) => .Some(if saved.literal_term { t } else { present_term(t, saved.term_script, switch_to) }),
+        .None => .None,
+    }
+    let rewrite = Rewrite {
+        delete: char_len(saved.inserted) + term_len + if saved.extra_spaces > 0u8 { 1u64 } else { 0u64 },
+        insert: saved.original.clone(),
+        switch_to,
+        term: term_out,
+        spaces: saved.extra_spaces,
+        caps: saved.original_caps,
+    }
+    e.last = .Some(Saved {
+        original: saved.inserted,
+        original_script: saved.inserted_script,
+        inserted: saved.original,
+        inserted_script: saved.original_script,
+        term: saved.term,
+        term_script: saved.term_script,
+        literal_term: saved.literal_term,
+        extra_spaces: saved.extra_spaces,
+        original_caps: saved.inserted_caps,
+        inserted_caps: saved.original_caps,
+    })
+    .Some(rewrite)
+}
+
+fn present_term(term: Term, typed_in: Script, switch_to: Script) -> Term {
+    match term {
+        .Mark(ch) if typed_in != switch_to => match other_mark(typed_in, ch) {
+            .Some(out) => .Mark(out),
+            .None => .Mark(ch),
+        },
+        other => other,
+    }
+}
+
+// ---------------------------------------------------------------- tests
+
+fn engine_dict() -> Dict {
+    Dict.new(["hello"], ["привет"])
+}
+
+fn type_word(mut e: Engine, word: str) {
+    for ch in word.chars() {
+        e.push_glyph(ch)
+    }
+}
+
+test "space_rewrites_and_pause_undoes" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "ghbdtn")
+    let rewrite = engine.end_word(.Space, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.delete == 6u64
+    assert rewrite.insert == "привет"
+    assert rewrite.switch_to == .Ru
+    assert term_is(rewrite.term, .Space)
+
+    let undo = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert undo.delete == 7u64
+    assert undo.insert == "ghbdtn"
+    assert undo.switch_to == .En
+    assert term_is(undo.term, .Space)
+
+    let again = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert again.delete == 7u64
+    assert again.insert == "привет"
+    assert again.switch_to == .Ru
+    assert term_is(again.term, .Space)
+
+    let back = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert back.insert == "ghbdtn"
+    assert back.switch_to == .En
+}
+
+test "mark_follows_the_layout" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "руддщ")
+    let rewrite = engine.end_word(.Mark(std.text.Char(',')), d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.insert == "hello"
+    assert rewrite.switch_to == .En
+    assert term_is(rewrite.term, .Mark(std.text.Char('?')))
+
+    let undo = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert undo.insert == "руддщ"
+    assert undo.switch_to == .Ru
+    assert term_is(undo.term, .Mark(std.text.Char(',')))
+
+    let again = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert again.insert == "hello"
+    assert term_is(again.term, .Mark(std.text.Char('?')))
+
+    let engine2 = Engine.new()
+    type_word(mut engine2, "ghbdtn")
+    let r2 = engine2.end_word(.Mark(std.text.Char('&')), d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert r2.insert == "привет"
+    assert r2.switch_to == .Ru
+    assert term_is(r2.term, .Mark(std.text.Char('?')))
+}
+
+test "pause_toggles_the_same_word" {
+    let engine = Engine.new()
+    type_word(mut engine, "ghbdtn")
+    let first = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert first.insert == "привет"
+    assert first.switch_to == .Ru
+    assert first.term is .None
+    assert first.caps == .None
+
+    let second = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert second.delete == 6u64
+    assert second.insert == "ghbdtn"
+    assert second.switch_to == .En
+
+    let third = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert third.insert == "привет"
+    assert third.switch_to == .Ru
+}
+
+test "caps_lock_case_stays_on_the_same_layout" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "пРИВЕТ")
+    let rewrite = engine.end_word(.Space, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.delete == 6u64
+    assert rewrite.insert == "Привет"
+    assert rewrite.switch_to == .Ru
+    assert term_is(rewrite.term, .Space)
+    assert rewrite.caps == .Some(false)
+
+    let undo = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert undo.insert == "пРИВЕТ"
+    assert undo.switch_to == .Ru
+    assert term_is(undo.term, .Space)
+    assert undo.caps == .Some(true)
+
+    let again = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert again.insert == "Привет"
+    assert again.switch_to == .Ru
+    assert again.caps == .Some(false)
+
+    let engine2 = Engine.new()
+    type_word(mut engine2, "hELLO")
+    let r2 = engine2.end_word(.Mark(std.text.Char(',')), d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert r2.insert == "Hello"
+    assert r2.switch_to == .En
+    assert term_is(r2.term, .Mark(std.text.Char(',')))
+}
+
+test "real_word_passes_through" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Space, d) is .None
+}
+
+test "backspace_edits_the_buffer" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "ghbdtn")
+    engine.backspace()
+    engine.push_glyph(std.text.Char('n'))
+    assert (engine.end_word(.Enter, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }).insert == "привет"
+}
+
+test "navigation_drops_undo" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "ghbdtn")
+    let _ = engine.end_word(.Space, d)
+    engine.cancel()
+    assert engine.force() is .None
+}
+
+test "caret_move_leaves_the_rewritten_tail" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "привет")
+    engine.caret_moved()
+    type_word(mut engine, "руддщ")
+    assert engine.end_word(.Space, d) is .None
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.insert == "hello"
+    assert flip.switch_to == .En
+}
+
+test "caret_move_on_an_unfinished_word_leaves_the_tail" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "прив")
+    engine.caret_moved()
+    type_word(mut engine, "руддщ")
+    assert engine.end_word(.Space, d) is .None
+}
+
+test "first_word_after_an_empty_caret_move_still_switches" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    engine.caret_moved()
+    type_word(mut engine, "ghbdtn")
+    let rewrite = engine.end_word(.Space, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.insert == "привет"
+    assert rewrite.switch_to == .Ru
+}
+
+test "word_after_the_skipped_tail_switches_again" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "привет")
+    engine.caret_moved()
+    type_word(mut engine, "руддщ")
+    assert engine.end_word(.Space, d) is .None
+    type_word(mut engine, "ghbdtn")
+    let rewrite = engine.end_word(.Space, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.insert == "привет"
+}
+
+test "backspace_into_committed_text_leaves_the_tail" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "привет")
+    assert engine.end_word(.Space, d) is .None
+    engine.backspace()
+    engine.backspace()
+    type_word(mut engine, "руддщ")
+    assert engine.end_word(.Space, d) is .None
+}
+
+test "caps_lock_still_fixes_after_a_caret_move" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "привет")
+    engine.caret_moved()
+    type_word(mut engine, "пРИВЕТ")
+    let rewrite = engine.end_word(.Space, d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.insert == "Привет"
+    assert rewrite.switch_to == .Ru
+    assert rewrite.caps == .Some(false)
+}
+
+test "space_still_flips_a_word_that_was_left_alone" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Space, d) is .None
+
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 6u64
+    assert flip.insert == "руддщ"
+    assert flip.switch_to == .Ru
+    assert term_is(flip.term, .Space)
+    assert flip.spaces == 0u8
+
+    let back = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert back.delete == 6u64
+    assert back.insert == "hello"
+    assert back.switch_to == .En
+    assert term_is(back.term, .Space)
+}
+
+test "period_still_flips_the_finished_word" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Mark(std.text.Char('.')), d) is .None
+
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 6u64
+    assert flip.insert == "руддщ"
+    assert flip.switch_to == .Ru
+    assert term_is(flip.term, .Mark(std.text.Char('.')))
+    assert flip.spaces == 0u8
+
+    let back = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert back.insert == "hello"
+    assert term_is(back.term, .Mark(std.text.Char('.')))
+    assert back.spaces == 0u8
+}
+
+test "period_and_space_stay_with_the_word" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Mark(std.text.Char('.')), d) is .None
+    assert engine.end_word(.Space, d) is .None
+
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 7u64
+    assert flip.insert == "руддщ"
+    assert flip.switch_to == .Ru
+    assert term_is(flip.term, .Mark(std.text.Char('.')))
+    assert flip.spaces == 1u8
+
+    let back = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert back.insert == "hello"
+    assert back.switch_to == .En
+    assert term_is(back.term, .Mark(std.text.Char('.')))
+    assert back.spaces == 1u8
+}
+
+test "comma_still_flips_the_finished_word" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Mark(std.text.Char(',')), d) is .None
+
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 6u64
+    assert flip.insert == "руддщ"
+    assert term_is(flip.term, .Mark(std.text.Char(',')))
+    assert flip.spaces == 0u8
+
+    let engine2 = Engine.new()
+    type_word(mut engine2, "ghbdtn")
+    let rewrite = engine2.end_word(.Mark(std.text.Char(',')), d) ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert rewrite.insert == "привет"
+    assert engine2.end_word(.Space, d) is .None
+    let undo = engine2.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert undo.delete == 8u64
+    assert undo.insert == "ghbdtn"
+    assert term_is(undo.term, .Mark(std.text.Char(',')))
+    assert undo.spaces == 1u8
+}
+
+test "comma_and_space_stay_with_the_word" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello")
+    assert engine.end_word(.Mark(std.text.Char(',')), d) is .None
+    assert engine.end_word(.Space, d) is .None
+
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 7u64
+    assert flip.insert == "руддщ"
+    assert flip.switch_to == .Ru
+    assert term_is(flip.term, .Mark(std.text.Char(',')))
+    assert flip.spaces == 1u8
+
+    let back = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert back.insert == "hello"
+    assert term_is(back.term, .Mark(std.text.Char(',')))
+    assert back.spaces == 1u8
+}
+
+test "period_or_comma_typed_inside_the_word_flips_with_the_space" {
+    let d = engine_dict()
+    let engine = Engine.new()
+    type_word(mut engine, "hello.")
+    assert engine.end_word(.Space, d) is .None
+    let flip = engine.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip.delete == 7u64
+    assert flip.insert == "руддщ."
+    assert term_is(flip.term, .Space)
+    assert flip.spaces == 0u8
+
+    let engine2 = Engine.new()
+    type_word(mut engine2, "hello,")
+    assert engine2.end_word(.Space, d) is .None
+    let flip2 = engine2.force() ?? Rewrite { delete: 0u64, insert: "", switch_to: .En, term: .None, spaces: 0u8, caps: .None }
+    assert flip2.delete == 7u64
+    assert flip2.insert == "руддщ,"
+    assert term_is(flip2.term, .Space)
+    assert flip2.spaces == 0u8
+}

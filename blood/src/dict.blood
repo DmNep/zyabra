@@ -1,0 +1,97 @@
+namespace zyabra
+
+// Port of zyabra/src/dict.rs: a sorted word list with binary search.
+// `Dict.new` mirrors MapDict::new (normalizes and sorts a small test list).
+// `Dict.from_lines` loads the same already-filtered word lists that the
+// benchmark feeds to the Rust side.
+
+pub struct Dict {
+    en: Vec<str>,
+    ru: Vec<str>,
+}
+
+pub fn normalize(word: str) -> str {
+    let out = ""
+    for ch in word.chars() {
+        let lower = std.text.lower_char(ch)
+        let u: u32 = lower
+        if u == 0x451u32 {
+            out.push_char(std.text.Char(0x435u32))
+        } else {
+            out.push_char(lower)
+        }
+    }
+    out
+}
+
+fn prepare(words: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        out.push(normalize(w))
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+pub fn Dict.new(en: [str], ru: [str]) -> Dict {
+    Dict { en: prepare(en), ru: prepare(ru) }
+}
+
+pub fn Dict.from_lines(en_text: str, ru_text: str) -> Dict {
+    let en: Vec<str> = en_text.lines()
+    en.sort()
+    en.dedup()
+    let ru: Vec<str> = ru_text.lines()
+    ru.sort()
+    ru.dedup()
+    Dict { en, ru }
+}
+
+fn contains_sorted(list: Vec<str>, word: str) -> bool {
+    let lo: u64 = 0
+    let hi = list.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let item = list[mid]
+        if item == word { return true }
+        if item < word {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+pub fn Dict.has(d: Dict, script: Script, word: str) -> bool {
+    if script is .En {
+        contains_sorted(d.en, word)
+    } else {
+        contains_sorted(d.ru, word)
+    }
+}
+
+pub fn Dict.en_len(d: Dict) -> u64 {
+    d.en.len()
+}
+
+pub fn Dict.ru_len(d: Dict) -> u64 {
+    d.ru.len()
+}
+
+// ---------------------------------------------------------------- tests
+
+fn test_dict() -> Dict {
+    Dict.new(["hello", "world", "on", "dog", "the", "cat"], ["привет", "собака", "хорошо", "еще", "он", "не", "что", "сфе"])
+}
+
+test "small dictionary sorts and normalizes" {
+    let d = test_dict()
+    assert d.has(.En, "hello")
+    assert d.has(.Ru, "привет")
+    assert normalize("ещё") == "еще"
+    assert d.has(.Ru, normalize("ещё"))
+    assert !d.has(.Ru, "пше")
+    assert d.has(.En, "...") == false
+}

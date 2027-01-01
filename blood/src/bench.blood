@@ -1,0 +1,40 @@
+namespace zyabra
+
+// Benchmark driver: feed the same word corpus through autocorrect().
+// Usage: zyabra_bench [data_dir] [rounds]
+
+fn autocorrect_round(corpus: Vec<str>, dict: Dict) -> u64 {
+    let hits: u64 = 0
+    for w in corpus {
+        if autocorrect(w, dict) is .Some(_) {
+            hits += 1
+        }
+    }
+    hits
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let dir = if args.len() > 0 { args[0].clone() } else { "../data" }
+    let rounds: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 5u64 } else { 5u64 }
+
+    let t_load0 = std.perf.now_ns()
+    let en_text = std.sys.Fs.read_text("$dir/en_words.txt")?
+    let ru_text = std.sys.Fs.read_text("$dir/ru_words.txt")?
+    let dict = Dict.from_lines(en_text, ru_text)
+    let corpus_text = std.sys.Fs.read_text("$dir/corpus.txt")?
+    let corpus = corpus_text.lines()
+    let t_load1 = std.perf.now_ns()
+
+    std.sys.Stdio.write_out("blood load_ns=${t_load1 - t_load0} en=${dict.en_len()} ru=${dict.ru_len()} words=${corpus.len()}\n")?
+
+    let warm = autocorrect_round(corpus, dict)
+    std.sys.Stdio.write_out("blood warmup hits=$warm\n")?
+
+    for r in 0..rounds {
+        let t0 = std.perf.now_ns()
+        let hits = autocorrect_round(corpus, dict)
+        let t1 = std.perf.now_ns()
+        std.sys.Stdio.write_out("BENCH blood round=$r ns=${t1 - t0} hits=$hits words=${corpus.len()}\n")?
+    }
+}
