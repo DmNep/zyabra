@@ -47,3 +47,11 @@ zyabra-bench.exe ../data 5                    # нужны en_words.txt, ru_word
 Нужен Blood 0.0.28 и точная версия окружения из отчёта (Windows: LLVM/clang 16+, Visual Studio
 Build Tools, Windows SDK; на Windows поддержка Blood экспериментальная). API Blood до 1.0
 меняется без обратной совместимости.
+
+## Windows
+
+Перенесён рабочий слой: WH_KEYBOARD_LL / WH_MOUSE_LL хуки, SendInput, переключение раскладки, focus/password-проверки, двойной Shift, разбор словаря из `dictionaries/*.txt`. Точка входа - `zyabra.win.main`; сборка: `blood build zyabra.win.main -o zyabra-blood.exe`.
+
+Важно: если папка/файл унаследовали Low integrity (например, рабочая папка DSH), хук установится, но события не придут (UIPI). Поставьте метку: `icacls zyabra-blood.exe /setintegritylevel M`.
+
+Не перенесено: окно/трей (`src/win/ui.rs`), встроенный сжатый словарь (сейчас читаются `dictionaries/*.txt` относительно cwd).
