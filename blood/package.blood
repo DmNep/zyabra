@@ -1,5 +1,18 @@
 Package {
     name: "zyabra"
     src: "src"
-    entry: "zyabra.main"
+    entry: "zyabra.win.main"
+    ffi: Ffi {
+        symbols: [
+            "SetWindowsHookExW", "CallNextHookEx", "UnhookWindowsHookEx",
+            "GetForegroundWindow", "GetWindowThreadProcessId", "GetKeyboardLayout",
+            "GetGUIThreadInfo", "GetAsyncKeyState", "GetKeyState", "GetWindowLongPtrW",
+            "SendInput", "LoadKeyboardLayoutW", "PostMessageW", "GetMessageW",
+            "TranslateMessage", "DispatchMessageW", "MessageBoxW", "GetModuleHandleW", "PeekMessageW",
+            "zyabra_set_state", "zyabra_get_state", "zyabra_set_dict", "zyabra_get_dict",
+            "zyabra_kbd_vk", "zyabra_kbd_scan", "zyabra_kbd_flags", "zyabra_kbd_extra",
+            "zyabra_keyboard_proc_ptr", "zyabra_mouse_proc_ptr", "zyabra_keyboard_proc", "zyabra_mouse_proc", "zyabra_log_u64", "zyabra_call_kbd", "zyabra_install_kbd", "zyabra_install_mouse", "zyabra_make_window", "zyabra_pump", "zyabra_install_probe",
+        ]
+        windows: Link { c_sources: ["shim.c"], libs: ["user32"] }
+    }
 }

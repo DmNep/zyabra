@@ -1,0 +1,98 @@
+namespace zyabra
+
+// Static dictionary loaded from the repository dictionaries (en.txt, ru.txt,
+// extra-en.txt, extra-ru.txt, drop-ru.txt). Mirrors StaticDict::load in
+// src/dict.rs: the same filters and the same sorting/dedup.
+
+fn is_en_word(word: str) -> bool {
+    let n = word.len()
+    if n < 2u64 || n > 20u64 { return false }
+    let bytes: [u8] = word
+    for b in bytes {
+        if b < 0x61u8 || b > 0x7Au8 { return false }
+    }
+    true
+}
+
+fn is_extra_en(word: str) -> bool {
+    let n = word.len()
+    if n < 2u64 || n > 20u64 { return false }
+    let all_lower = true
+    let all_dots = true
+    let bytes: [u8] = word
+    for b in bytes {
+        if b < 0x61u8 || b > 0x7Au8 { all_lower = false }
+        if b != 0x2Eu8 { all_dots = false }
+    }
+    all_lower || all_dots
+}
+
+fn is_ru_word(word: str) -> bool {
+    let n: u64 = 0u64
+    for ch in word.chars() {
+        n += 1u64
+        let u: u32 = ch
+        if u < 0x430u32 || u > 0x44Fu32 { return false }
+    }
+    n >= 2u64 && n <= 20u64
+}
+
+fn load_extra(text: str, ru: bool, mut out: Vec<str>) {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let word = normalize(trimmed)
+        let keep = if ru { is_ru_word(word) } else { is_extra_en(word) }
+        if keep {
+            out.push(word)
+        }
+    }
+}
+
+pub fn load_repo_dict(dir: str) -> Dict needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let en_text = std.sys.Fs.read_text("$dir/en.txt")?
+    let ru_text = std.sys.Fs.read_text("$dir/ru.txt")?
+    let extra_en_text = std.sys.Fs.read_text("$dir/extra-en.txt")?
+    let extra_ru_text = std.sys.Fs.read_text("$dir/extra-ru.txt")?
+    let drop_text = std.sys.Fs.read_text("$dir/drop-ru.txt")?
+
+    let dropped: Vec<str> = []
+    for line in drop_text.lines() {
+        let w = line.trim()
+        if !w.is_empty() && !w.starts_with("#") {
+            dropped.push(w.clone())
+        }
+    }
+    dropped.sort()
+    dropped.dedup()
+
+    let en: Vec<str> = []
+    for line in en_text.lines() {
+        let w = line.trim()
+        if is_en_word(w) {
+            en.push(w.clone())
+        }
+    }
+    load_extra(extra_en_text, false, mut en)
+
+    let ru: Vec<str> = []
+    for line in ru_text.lines() {
+        let w = line.trim()
+        if is_ru_word(w) && !contains_sorted(dropped, w) {
+            ru.push(w.clone())
+        }
+    }
+    let ru_extra: Vec<str> = []
+    load_extra(extra_ru_text, true, mut ru_extra)
+    for w in move ru_extra {
+        if !contains_sorted(dropped, w) {
+            ru.push(w)
+        }
+    }
+
+    en.sort()
+    en.dedup()
+    ru.sort()
+    ru.dedup()
+    Dict { en, ru }
+}

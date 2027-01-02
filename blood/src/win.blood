@@ -1,0 +1,693 @@
+namespace zyabra.win
+
+// Windows layer of the Blood port: low-level keyboard and mouse hooks,
+// SendInput, layout switching. Port of src/win/{mod,hook,send}.rs.
+// The settings window/tray from src/win/ui.rs is not part of this step.
+
+const EXTRA: u64 = 0x5A59_4142u64
+
+const WH_KEYBOARD_LL: i32 = 13
+const WH_MOUSE_LL: i32 = 14
+
+const WM_LBUTTONDOWN: u32 = 0x0201u32
+const WM_RBUTTONDOWN: u32 = 0x0204u32
+const WM_MBUTTONDOWN: u32 = 0x0207u32
+const WM_XBUTTONDOWN: u32 = 0x020Bu32
+
+const VK_BACK: u32 = 0x08u32
+const VK_TAB: u32 = 0x09u32
+const VK_RETURN: u32 = 0x0Du32
+const VK_SHIFT: u32 = 0x10u32
+const VK_CONTROL: u32 = 0x11u32
+const VK_MENU: u32 = 0x12u32
+const VK_PAUSE: u32 = 0x13u32
+const VK_CAPITAL: u32 = 0x14u32
+const VK_ESCAPE: u32 = 0x1Bu32
+const VK_SPACE: u32 = 0x20u32
+const VK_PRIOR: u32 = 0x21u32
+const VK_NEXT: u32 = 0x22u32
+const VK_END: u32 = 0x23u32
+const VK_HOME: u32 = 0x24u32
+const VK_LEFT: u32 = 0x25u32
+const VK_UP: u32 = 0x26u32
+const VK_RIGHT: u32 = 0x27u32
+const VK_DOWN: u32 = 0x28u32
+const VK_INSERT: u32 = 0x2Du32
+const VK_DELETE: u32 = 0x2Eu32
+const VK_LWIN: u32 = 0x5Bu32
+const VK_RWIN: u32 = 0x5Cu32
+const VK_LSHIFT: u32 = 0xA0u32
+const VK_RSHIFT: u32 = 0xA1u32
+const VK_LCONTROL: u32 = 0xA2u32
+const VK_RCONTROL: u32 = 0xA3u32
+const VK_LMENU: u32 = 0xA4u32
+const VK_RMENU: u32 = 0xA5u32
+
+const KEYEVENTF_KEYUP: u32 = 0x0002u32
+const KEYEVENTF_UNICODE: u32 = 0x0004u32
+
+const GWL_STYLE: i32 = -16
+const ES_PASSWORD: i64 = 0x20i64
+const KLF_NOTELLSHELL: u32 = 0x80u32
+const KLF_SUBSTITUTE_OK: u32 = 0x02u32
+const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050u32
+
+@repr(C)
+@derive(Copy)
+struct GuiThreadInfo {
+    cb_size: u32 = 0u32,
+    flags: u32 = 0u32,
+    hwnd_active: u64 = 0u64,
+    hwnd_focus: u64 = 0u64,
+    hwnd_capture: u64 = 0u64,
+    hwnd_menu_owner: u64 = 0u64,
+    hwnd_move_size: u64 = 0u64,
+    hwnd_caret: u64 = 0u64,
+    rc_left: i32 = 0i32,
+    rc_top: i32 = 0i32,
+    rc_right: i32 = 0i32,
+    rc_bottom: i32 = 0i32,
+}
+
+// sizeof(INPUT) == 40 on x64: DWORD type + 4 bytes padding + 32-byte union,
+// with KEYBDINPUT living at the start of the union.
+@repr(C)
+@derive(Copy)
+struct Input {
+    kind: u32 = 0u32,
+    pad0: u32 = 0u32,
+    vk: u16 = 0u16,
+    scan: u16 = 0u16,
+    flags: u32 = 0u32,
+    time: u32 = 0u32,
+    pad1: u32 = 0u32,
+    extra: u64 = 0u64,
+    pad2: u64 = 0u64,
+}
+
+@repr(C)
+@derive(Copy)
+struct WinMsg {
+    hwnd: u64 = 0u64,
+    message: u32 = 0u32,
+    pad: u32 = 0u32,
+    wparam: u64 = 0u64,
+    lparam: i64 = 0i64,
+    time: u32 = 0u32,
+    x: i32 = 0i32,
+    y: i32 = 0i32,
+}
+
+@target(os: "windows")
+extern service Win32 {
+    fn set_windows_hook_ex_w(id_hook: i32, lpfn: u64, h_mod: u64, thread_id: u32) -> u64 = "SetWindowsHookExW";
+    fn call_next_hook_ex(hhk: u64, n_code: i32, w_param: u64, l_param: i64) -> i64 = "CallNextHookEx";
+    fn unhook_windows_hook_ex(hhk: u64) -> i32 = "UnhookWindowsHookEx";
+    fn get_foreground_window() -> u64 = "GetForegroundWindow";
+    fn get_window_thread_process_id(hwnd: u64, out_pid: u64) -> u32 = "GetWindowThreadProcessId";
+    fn get_keyboard_layout(thread: u32) -> u64 = "GetKeyboardLayout";
+    fn get_gui_thread_info(thread: u32, mut info: GuiThreadInfo) -> i32 = "GetGUIThreadInfo";
+    fn get_async_key_state(vk: i32) -> i16 = "GetAsyncKeyState";
+    fn get_key_state(vk: i32) -> i16 = "GetKeyState";
+    fn get_window_long_ptr_w(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW";
+    fn send_input(count: u32, @ptr inputs: [Input], cb: i32) -> u32 = "SendInput";
+    fn load_keyboard_layout_w(@ptr id: [u16], flags: u32) -> u64 = "LoadKeyboardLayoutW";
+    fn post_message_w(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW";
+    fn get_message_w(mut msg: WinMsg, hwnd: u64, min: u32, max: u32) -> i32 = "GetMessageW";
+    fn peek_message_w(mut msg: WinMsg, hwnd: u64, min: u32, max: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn translate_message(msg: WinMsg) -> i32 = "TranslateMessage";
+    fn dispatch_message_w(msg: WinMsg) -> i64 = "DispatchMessageW";
+    fn message_box_w(hwnd: u64, @ptr text: [u16], @ptr caption: [u16], flags: u32) -> i32 = "MessageBoxW";
+    fn get_module_handle_w(name: u64) -> u64 = "GetModuleHandleW";
+}
+
+extern service Shim {
+    fn zyabra_set_state(v: u64) -> i32 = "zyabra_set_state";
+    fn zyabra_get_state() -> u64 = "zyabra_get_state";
+    fn zyabra_set_dict(v: u64) -> i32 = "zyabra_set_dict";
+    fn zyabra_get_dict() -> u64 = "zyabra_get_dict";
+    fn zyabra_kbd_vk(p: i64) -> u32 = "zyabra_kbd_vk";
+    fn zyabra_kbd_scan(p: i64) -> u32 = "zyabra_kbd_scan";
+    fn zyabra_kbd_flags(p: i64) -> u32 = "zyabra_kbd_flags";
+    fn zyabra_kbd_extra(p: i64) -> u64 = "zyabra_kbd_extra";
+    fn zyabra_keyboard_proc_ptr() -> u64 = "zyabra_keyboard_proc_ptr";
+    fn zyabra_mouse_proc_ptr() -> u64 = "zyabra_mouse_proc_ptr";
+    fn zyabra_log_u64(v: u64) -> i32 = "zyabra_log_u64";
+    fn zyabra_call_kbd(c: i32, w: u64, l: i64) -> i64 = "zyabra_call_kbd";
+    fn zyabra_install_kbd() -> u64 = "zyabra_install_kbd";
+    fn zyabra_install_mouse() -> u64 = "zyabra_install_mouse";
+    fn zyabra_make_window() -> u64 = "zyabra_make_window";
+    fn zyabra_pump() -> i32 = "zyabra_pump";
+    fn zyabra_install_probe() -> u64 = "zyabra_install_probe";
+}
+
+// ---------------------------------------------------------------- runtime state
+
+struct Runtime {
+    engine: zyabra.Engine,
+    enabled: bool,
+    pause_down: bool,
+    shift_left: bool,
+    shift_right: bool,
+    shift_either: bool,
+    shift_pair: zyabra.ShiftPair,
+    force_key: u32,
+    double_shift: bool,
+}
+
+fn new_runtime(force: Option<zyabra.Force>) -> Runtime {
+    let force_key: u32 = 0u32
+    let double_shift = false
+    if force is .Some(f) {
+        match f {
+            .Key(code) => {
+                force_key = code
+            },
+            .DoubleShift => {
+                double_shift = true
+            },
+        }
+    }
+    Runtime {
+        engine: zyabra.Engine.new(),
+        enabled: true,
+        pause_down: false,
+        shift_left: false,
+        shift_right: false,
+        shift_either: false,
+        shift_pair: zyabra.ShiftPair.new(),
+        force_key,
+        double_shift,
+    }
+}
+
+// ---------------------------------------------------------------- wide strings
+
+fn wide(text: str) -> Vec<u16> {
+    let v = std.utf16.utf8_to_utf16(text)
+    v.push(0u16)
+    v
+}
+
+fn message_box(text: str) needs { Win32 } {
+    let body = wide(text)
+    let title = wide("Зябра")
+    let _ = Win32.message_box_w(0u64, body.view_of(), title.view_of(), 0u32)
+}
+
+// ---------------------------------------------------------------- layout helpers
+
+fn input_hwnd() -> u64 needs { Win32 } {
+    let info = GuiThreadInfo { cb_size: 72u32 }
+    let got = Win32.get_gui_thread_info(0u32, mut info)
+    if got != 0 && info.hwnd_focus != 0u64 {
+        return info.hwnd_focus
+    }
+    Win32.get_foreground_window()
+}
+
+fn script_from_hkl(hkl: u64) -> Option<zyabra.Script> {
+    let low: u32 = (hkl & 0x3FFu64).to_u32()
+    if low == 0x19u32 {
+        return .Some(.Ru)
+    }
+    if low == 0x09u32 {
+        return .Some(.En)
+    }
+    .None
+}
+
+fn foreground_script() -> Option<zyabra.Script> needs { Win32 } {
+    let hwnd = input_hwnd()
+    if hwnd == 0u64 {
+        return .None
+    }
+    let thread = Win32.get_window_thread_process_id(hwnd, 0u64)
+    let hkl = Win32.get_keyboard_layout(thread)
+    script_from_hkl(hkl)
+}
+
+fn switch_layout(script: zyabra.Script) needs { Win32 } {
+    let id = if script is .Ru { wide("00000419") } else { wide("00000409") }
+    let hkl = Win32.load_keyboard_layout_w(id.view_of(), KLF_NOTELLSHELL | KLF_SUBSTITUTE_OK)
+    if hkl == 0u64 {
+        return
+    }
+    let hwnd = input_hwnd()
+    if hwnd == 0u64 {
+        return
+    }
+    let _ = Win32.post_message_w(hwnd, WM_INPUTLANGCHANGEREQUEST, 0u64, hkl.to_i64())
+}
+
+fn focus_is_password() -> bool needs { Win32 } {
+    let info = GuiThreadInfo { cb_size: 72u32 }
+    let got = Win32.get_gui_thread_info(0u32, mut info)
+    if got == 0 || info.hwnd_focus == 0u64 {
+        return false
+    }
+    let style = Win32.get_window_long_ptr_w(info.hwnd_focus, GWL_STYLE)
+    (style & ES_PASSWORD) != 0
+}
+
+// ---------------------------------------------------------------- key state helpers
+
+fn vk_down(vk: u32) -> bool needs { Win32 } {
+    Win32.get_async_key_state(vk.to_i32()) < 0i16
+}
+
+fn shift_down() -> bool needs { Win32 } {
+    vk_down(VK_SHIFT) || vk_down(VK_LSHIFT) || vk_down(VK_RSHIFT)
+}
+
+fn caps_on() -> bool needs { Win32 } {
+    (Win32.get_key_state(VK_CAPITAL.to_i32()) & 1i16) != 0i16
+}
+
+fn is_shift_vk(vk: u32) -> bool {
+    vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
+}
+
+fn is_shift_or_caps(vk: u32) -> bool {
+    is_shift_vk(vk) || vk == VK_CAPITAL
+}
+
+fn is_force_key(rt: Runtime, vk: u32) -> bool {
+    vk == VK_PAUSE || (rt.force_key != 0u32 && vk == rt.force_key)
+}
+
+fn is_chord(vk: u32) -> bool needs { Win32 } {
+    if vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CAPITAL {
+        return false
+    }
+    if vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN
+        || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU {
+        return true
+    }
+    vk_down(VK_CONTROL) || vk_down(VK_MENU) || vk_down(VK_LWIN) || vk_down(VK_RWIN)
+}
+
+fn is_navigation(vk: u32) -> bool {
+    if vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN || vk == VK_HOME
+        || vk == VK_END || vk == VK_DELETE || vk == VK_PRIOR || vk == VK_NEXT
+        || vk == VK_ESCAPE || vk == VK_INSERT {
+        return true
+    }
+    vk >= 0x70u32 && vk <= 0x87u32
+}
+
+fn numpad_mark(vk: u32) -> Option<std.text.Char> {
+    match vk {
+        0x60u32 => .Some(std.text.Char('0')),
+        0x61u32 => .Some(std.text.Char('1')),
+        0x62u32 => .Some(std.text.Char('2')),
+        0x63u32 => .Some(std.text.Char('3')),
+        0x64u32 => .Some(std.text.Char('4')),
+        0x65u32 => .Some(std.text.Char('5')),
+        0x66u32 => .Some(std.text.Char('6')),
+        0x67u32 => .Some(std.text.Char('7')),
+        0x68u32 => .Some(std.text.Char('8')),
+        0x69u32 => .Some(std.text.Char('9')),
+        0x6Eu32 => .Some(std.text.Char('.')),
+        _ => .None,
+    }
+}
+
+fn fixed_term(vk: u32) -> Option<zyabra.Term> {
+    if vk == VK_SPACE { return .Some(.Space) }
+    if vk == VK_RETURN { return .Some(.Enter) }
+    if vk == VK_TAB { return .Some(.Tab) }
+    match numpad_mark(vk) {
+        .Some(ch) => .Some(.Mark(ch)),
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------- SendInput
+
+fn send_inputs(inputs: Vec<Input>) -> bool needs { Win32 } {
+    if inputs.len() == 0u64 {
+        return true
+    }
+    let tries: u64 = 0u64
+    while tries < 3u64 {
+        let sent = Win32.send_input(inputs.len().to_u32(), inputs.view_of(), 40i32)
+        if sent == inputs.len().to_u32() {
+            return true
+        }
+        tries += 1
+    }
+    false
+}
+
+fn key_input(vk: u16, scan: u16, flags: u32) -> Input {
+    Input { kind: 1u32, vk, scan, flags, extra: EXTRA }
+}
+
+fn send_vk(vk: u32) -> bool needs { Win32 } {
+    let inputs: Vec<Input> = []
+    inputs.push(key_input(vk.to_u16(), 0u16, 0u32))
+    inputs.push(key_input(vk.to_u16(), 0u16, KEYEVENTF_KEYUP))
+    send_inputs(inputs)
+}
+
+fn send_backspaces(count: u64) -> bool needs { Win32 } {
+    if count == 0u64 { return true }
+    let inputs: Vec<Input> = []
+    for _ in 0..count {
+        inputs.push(key_input(VK_BACK.to_u16(), 0u16, 0u32))
+        inputs.push(key_input(VK_BACK.to_u16(), 0u16, KEYEVENTF_KEYUP))
+    }
+    send_inputs(inputs)
+}
+
+fn send_unicode(text: str) -> bool needs { Win32 } {
+    if text.is_empty() { return true }
+    let units = std.utf16.utf8_to_utf16(text)
+    let inputs: Vec<Input> = []
+    for unit in units {
+        inputs.push(key_input(0u16, unit, KEYEVENTF_UNICODE))
+        inputs.push(key_input(0u16, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    }
+    send_inputs(inputs)
+}
+
+fn send_term(term: zyabra.Term) -> bool needs { Win32 } {
+    match term {
+        .Space => send_unicode(" "),
+        .Enter => send_vk(VK_RETURN),
+        .Tab => send_vk(VK_TAB),
+        .Mark(ch) => {
+            let text = ""
+            text.push_char(ch)
+            send_unicode(text)
+        },
+    }
+}
+
+fn set_caps(on: bool) -> bool needs { Win32 } {
+    let lit = (Win32.get_key_state(VK_CAPITAL.to_i32()) & 1i16) != 0i16
+    if lit != on {
+        send_vk(VK_CAPITAL)
+    } else {
+        true
+    }
+}
+
+fn apply_rewrite(rewrite: zyabra.Rewrite) -> bool needs { Win32 } {
+    if !send_backspaces(rewrite.delete) { return false }
+    if !send_unicode(rewrite.insert) { return false }
+    match rewrite.term {
+        .Some(term) => {
+            if !send_term(term) { return false }
+        },
+        .None => {},
+    }
+    for _ in 0..rewrite.spaces {
+        if !send_unicode(" ") { return false }
+    }
+    switch_layout(rewrite.switch_to)
+    match rewrite.caps {
+        .Some(on) => {
+            if !set_caps(on) { return false }
+        },
+        .None => {},
+    }
+    true
+}
+
+// ---------------------------------------------------------------- key logic
+
+fn shift_is_held(rt: Runtime, vk: u32) -> bool {
+    match vk {
+        0xA0u32 => rt.shift_left,
+        0xA1u32 => rt.shift_right,
+        _ => rt.shift_either,
+    }
+}
+
+fn other_shift_held(rt: Runtime, vk: u32) -> bool {
+    match vk {
+        0xA0u32 => rt.shift_right || rt.shift_either,
+        0xA1u32 => rt.shift_left || rt.shift_either,
+        _ => rt.shift_left || rt.shift_right,
+    }
+}
+
+fn press_shift(mut rt: Runtime, vk: u32) {
+    match vk {
+        0xA0u32 => { rt.shift_left = true },
+        0xA1u32 => { rt.shift_right = true },
+        _ => { rt.shift_either = true },
+    }
+}
+
+fn release_shift(mut rt: Runtime, vk: u32) {
+    match vk {
+        0xA0u32 => { rt.shift_left = false },
+        0xA1u32 => { rt.shift_right = false },
+        _ => { rt.shift_either = false },
+    }
+}
+
+fn handle_double_shift(mut rt: Runtime, vk: u32, is_up: bool) -> bool needs { Win32, Shim } {
+    if is_up {
+        release_shift(mut rt, vk)
+        return false
+    }
+    let blocked = focus_is_password()
+    if shift_is_held(rt, vk) {
+        return false
+    }
+    let other = other_shift_held(rt, vk)
+    press_shift(mut rt, vk)
+    if blocked || !rt.enabled {
+        rt.shift_pair.clear()
+        if blocked {
+            rt.engine.forget()
+        }
+        return false
+    }
+    if other {
+        rt.shift_pair.clear()
+        return false
+    }
+    if rt.shift_pair.press(std.perf.now_ns()) {
+        let rewrite = rt.engine.force()
+        match rewrite {
+            .Some(rw) => {
+                let _ = apply_rewrite(rw)
+            },
+            .None => {},
+        }
+    }
+    false
+}
+
+fn handle_key(vk: u32, scan: u16, is_up: bool) -> bool needs { Win32, Shim } {
+    let h = Shim.zyabra_get_state()
+    let rt: Runtime = std.hot.box_take<Runtime>(h)
+    defer std.hot.box_put<Runtime>(h, move rt)
+
+    if rt.double_shift && is_shift_vk(vk) {
+        return handle_double_shift(mut rt, vk, is_up)
+    }
+    if rt.double_shift && !is_up {
+        rt.shift_pair.clear()
+    }
+
+    if is_up {
+        if is_force_key(rt, vk) {
+            rt.pause_down = false
+            return rt.enabled
+        }
+        return false
+    }
+
+    if focus_is_password() {
+        rt.shift_pair.clear()
+        rt.engine.forget()
+        return false
+    }
+
+    if !rt.enabled {
+        rt.shift_pair.clear()
+        return false
+    }
+
+    if is_force_key(rt, vk) {
+        if rt.pause_down {
+            return true
+        }
+        rt.pause_down = true
+        let rewrite = rt.engine.force()
+        match rewrite {
+            .Some(rw) => {
+                let _ = apply_rewrite(rw)
+            },
+            .None => {},
+        }
+        return true
+    }
+
+    if vk == VK_BACK {
+        rt.engine.backspace()
+        return false
+    }
+
+    if is_shift_or_caps(vk) {
+        return false
+    }
+
+    if is_chord(vk) {
+        rt.engine.caret_moved()
+        return false
+    }
+
+    if is_navigation(vk) {
+        rt.engine.caret_moved()
+        return false
+    }
+
+    let term_opt = fixed_term(vk)
+    if term_opt is .Some(term) {
+        let dh = Shim.zyabra_get_dict()
+        let dict: zyabra.Dict = std.hot.box_take<zyabra.Dict>(dh)
+        defer std.hot.box_put<zyabra.Dict>(dh, move dict)
+        let rewrite = rt.engine.end_word(term, dict)
+        match rewrite {
+            .Some(rw) => {
+                return apply_rewrite(rw)
+            },
+            .None => {
+                return false
+            },
+        }
+    }
+
+    let script_opt = foreground_script()
+    match script_opt {
+        .None => {
+            rt.engine.cancel()
+            return false
+        },
+        .Some(script) => {
+            let klass = zyabra.classify(scan, shift_down(), caps_on(), script)
+            match klass {
+                .Glyph(ch) => {
+                    rt.engine.push_glyph(ch)
+                    return false
+                },
+                .End(term) => {
+                    let dh = Shim.zyabra_get_dict()
+                    let dict: zyabra.Dict = std.hot.box_take<zyabra.Dict>(dh)
+                    defer std.hot.box_put<zyabra.Dict>(dh, move dict)
+                    let rewrite = rt.engine.end_word(term, dict)
+                    match rewrite {
+                        .Some(rw) => {
+                            return apply_rewrite(rw)
+                        },
+                        .None => {
+                            return false
+                        },
+                    }
+                },
+                .Other => {
+                    rt.engine.cancel()
+                    return false
+                },
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------- hooks
+
+@export("zyabra_keyboard_proc")
+pub fn keyboard_callback(code: i32, wparam: u64, lparam: i64) -> i64 needs { Win32, Shim } {
+        if code < 0i32 {
+            return Win32.call_next_hook_ex(0u64, code, wparam, lparam)
+        }
+        let vk = Shim.zyabra_kbd_vk(lparam)
+        let scan_raw = Shim.zyabra_kbd_scan(lparam)
+        let flags = Shim.zyabra_kbd_flags(lparam)
+        let extra = Shim.zyabra_kbd_extra(lparam)
+
+        let injected = (flags & 0x10u32) != 0u32 || (flags & 0x02u32) != 0u32
+        if injected || extra == EXTRA {
+            return Win32.call_next_hook_ex(0u64, code, wparam, lparam)
+        }
+        let scan: u16 = (scan_raw & 0xFFu32).to_u16()
+        let is_up = (flags & 0x80u32) != 0u32
+        let swallow = handle_key(vk, scan, is_up)
+        if swallow {
+            1i64
+        } else {
+            Win32.call_next_hook_ex(0u64, code, wparam, lparam)
+        }
+}
+
+@export("zyabra_mouse_proc")
+pub fn mouse_callback(code: i32, wparam: u64, lparam: i64) -> i64 needs { Win32, Shim } {
+        if code >= 0i32 {
+            let msg = wparam.to_u32()
+            if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN {
+                let h = Shim.zyabra_get_state()
+                let rt: Runtime = std.hot.box_take<Runtime>(h)
+                defer std.hot.box_put<Runtime>(h, move rt)
+                rt.engine.caret_moved()
+                rt.shift_pair.clear()
+            }
+        }
+        Win32.call_next_hook_ex(0u64, code, wparam, lparam)
+}
+
+// ---------------------------------------------------------------- entry
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let launch = zyabra.parse_args(args)
+    match launch {
+        .Err(message) => {
+            std.sys.Stdio.write_out("$message\n")?
+            return 1u8
+        },
+        .Ok(.Help) => {
+            std.sys.Stdio.write_out(zyabra.help_text("zyabra"))?
+            return 0u8
+        },
+        .Ok(.Run(force)) => {
+            return provide { Win32, Shim } { run(force) }
+        },
+    }
+}
+
+fn run(force: Option<zyabra.Force>) -> u8 needs { Win32, Shim, std.sys.Stdio, std.sys.Fs } {
+    let rt = new_runtime(force)
+    let h = std.hot.box_new<Runtime>(rt)
+    let _ = Shim.zyabra_set_state(h)
+
+    // The dictionary is loaded from the repository dictionaries.
+    let dict = zyabra.load_repo_dict("dictionaries") ?? zyabra.Dict.new([], [])
+    let dh = std.hot.box_new<zyabra.Dict>(dict)
+    let _ = Shim.zyabra_set_dict(dh)
+
+    {
+        let _ = Shim.zyabra_make_window()
+        let pump_msg = WinMsg {}
+        let _ = Win32.peek_message_w(mut pump_msg, 0u64, 0u32, 0u32, 0u32)
+        let kb = Shim.zyabra_install_kbd()
+        let ms = Shim.zyabra_install_mouse()
+        if kb == 0u64 || ms == 0u64 {
+            if kb != 0u64 { let _ = Win32.unhook_windows_hook_ex(kb) }
+            if ms != 0u64 { let _ = Win32.unhook_windows_hook_ex(ms) }
+            let _ = try { std.sys.Stdio.write_out("Зябра: не удалось поставить хук\n")? } catch { e => {} }
+            return 1u8
+        }
+
+        let _ = Shim.zyabra_pump()
+        let _ = Win32.unhook_windows_hook_ex(kb)
+        let _ = Win32.unhook_windows_hook_ex(ms)
+    }
+    0u8
+}
